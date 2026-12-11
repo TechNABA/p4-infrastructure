@@ -130,12 +130,15 @@ def connect(client: P4Client) -> subprocess.CompletedProcess:
 
 
 # ── Spec dei gruppi: logica pura, testabile senza server ────────
-def parse_group_members(spec_text: str) -> list[str]:
-    """Gli username nella sezione Users: di uno spec di gruppo."""
+def parse_group_members(spec_text: str, field: str = "Users") -> list[str]:
+    """
+    Gli username nella sezione Users: di uno spec di gruppo. Con
+    field="Subgroups" i gruppi annidati, i cui membri ereditano l'accesso.
+    """
     members = []
     in_users = False
     for line in spec_text.split("\n"):
-        if line.startswith("Users:"):
+        if line.startswith(f"{field}:"):
             in_users = True
             continue
         if in_users:
@@ -248,15 +251,25 @@ def find_user(client: P4Client, username: str) -> str | None:
 
 
 def user_groups(client: P4Client, username: str) -> list[str]:
-    """Gruppi di cui l'utente è membro diretto."""
+    """
+    Gruppi di cui l'utente è membro diretto. Un comando fallito è un P4Error,
+    non "nessun gruppo": in cleanup un elenco vuoto sbagliato cancellerebbe
+    l'account, con workspace e changelist, a chi deve restare in altri team.
+    """
     result = client.run("groups", username)
     if result.returncode != 0:
-        return []
+        raise P4Error(f"p4 groups fallito: {result.stderr.strip()}")
     return [line.strip() for line in result.stdout.strip().split("\n") if line.strip()]
 
 
 def user_workspaces(client: P4Client, username: str) -> list[str]:
+    """
+    Workspace dell'utente. Un comando fallito è un P4Error, non "nessun
+    workspace": con `user -d -f` resterebbero orfani per sempre.
+    """
     result = client.run("clients", "-u", username)
+    if result.returncode != 0:
+        raise P4Error(f"p4 clients fallito: {result.stderr.strip()}")
     workspaces = []
     for line in result.stdout.strip().split("\n"):
         if line.startswith("Client "):
@@ -284,8 +297,13 @@ def change_client(client: P4Client, change: str) -> str:
 
 
 def pending_changes(client: P4Client, username: str) -> list[str]:
-    """Changelist pending dell'utente. Bloccano la cancellazione dell'account."""
+    """
+    Changelist pending dell'utente. Bloccano la cancellazione dell'account.
+    Un comando fallito è un P4Error, non "nessuna changelist".
+    """
     result = client.run("changes", "-u", username, "-s", "pending")
+    if result.returncode != 0:
+        raise P4Error(f"p4 changes fallito: {result.stderr.strip()}")
     changes = []
     for line in result.stdout.strip().split("\n"):
         parts = line.split()

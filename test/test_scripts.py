@@ -226,6 +226,32 @@ class TestFindUser(unittest.TestCase):
             p4c.find_user(client, "mario_rossi")
 
 
+class TestUserGroups(unittest.TestCase):
+    def test_elenca_i_gruppi(self):
+        client = FakeP4([completed(stdout="Alfa\nBeta\n")])
+        self.assertEqual(p4c.user_groups(client, "mario_rossi"), ["Alfa", "Beta"])
+
+    def test_comando_fallito_non_passa_per_nessun_gruppo(self):
+        # In cleanup "nessun gruppo" fa cancellare l'account a chi resta in altri team.
+        client = FakeP4([completed(returncode=1, stderr="Connect to server failed")])
+        with self.assertRaises(p4c.P4Error):
+            p4c.user_groups(client, "mario_rossi")
+
+
+class TestLettureDiWorkspaceEChangelist(unittest.TestCase):
+    # "Niente da cancellare" sbagliato: `user -d -f` lascerebbe orfani
+    # workspace e changelist che nessuno script rivede più.
+    def test_clients_fallito_non_passa_per_nessun_workspace(self):
+        client = FakeP4([completed(returncode=1, stderr="Connect to server failed")])
+        with self.assertRaises(p4c.P4Error):
+            p4c.user_workspaces(client, "mario_rossi")
+
+    def test_changes_fallito_non_passa_per_nessuna_changelist(self):
+        client = FakeP4([completed(returncode=1, stderr="Connect to server failed")])
+        with self.assertRaises(p4c.P4Error):
+            p4c.pending_changes(client, "mario_rossi")
+
+
 class TestViewDepots(unittest.TestCase):
     def test_estrae_i_depot_dalla_view(self):
         spec = (
@@ -608,7 +634,7 @@ class TestCleanupNonToccaIlKvSePerforceHaFallito(unittest.TestCase):
             enter = stack.enter_context
             enter(mock.patch.object(sys, "argv", ["perforce_cleanup.py", *argv]))
             enter(mock.patch("builtins.input", return_value="CONFIRM"))
-            out = enter(mock.patch("sys.stdout", new_callable=io.StringIO))
+            self.out = out = enter(mock.patch("sys.stdout", new_callable=io.StringIO))
             enter(mock.patch.object(store, "worker_url", return_value="https://worker.test"))
             enter(mock.patch.object(store, "get_admin_token", return_value="tok"))
             enter(mock.patch.object(store, "fetch_users", return_value=self.ROWS))
@@ -618,7 +644,9 @@ class TestCleanupNonToccaIlKvSePerforceHaFallito(unittest.TestCase):
             enter(mock.patch.object(p4c, "connect", return_value=completed()))
             self.p4 = {}
             for name, value in values.items():
-                how = {"side_effect": value} if isinstance(value, Exception) else {"return_value": value}
+                # Un'eccezione o una funzione vera (es. quella di p4c col client finto) fanno da side_effect.
+                how = ({"side_effect": value} if isinstance(value, Exception) or callable(value)
+                       else {"return_value": value})
                 self.p4[name] = enter(mock.patch.object(p4c, name, **how))
             perforce_cleanup.main()
         return out.getvalue(), patch_status, delete_record
@@ -695,6 +723,41 @@ class TestCleanupNonToccaIlKvSePerforceHaFallito(unittest.TestCase):
         self.patch_status.assert_not_called()
         self.delete_record.assert_not_called()
 
+    def test_p4_groups_fallito_ferma_tutto_prima_di_cancellare(self):
+        # Con --team, "in nessun gruppo" farebbe cancellare account, workspace e
+        # changelist a chi deve restare negli altri team, senza toccare i gruppi.
+        fake = FakeP4([completed(returncode=1, stderr="Connect to server failed")])
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_cleanup(["--user", "mario_rossi", "--team", "Alfa"], fake=fake,
+                             user_groups=p4c.user_groups)
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("ERRORE: p4 groups fallito: Connect to server failed", self.out.getvalue())
+        # Al server è arrivato solo `p4 groups`, nient'altro.
+        self.assertEqual([c[0] for c in fake.calls], [("groups", "mario_rossi")])
+        for name in ("user_workspaces", "pending_changes", "remove_user_from_group",
+                     "delete_workspace", "delete_user"):
+            self.p4[name].assert_not_called()
+        self.patch_status.assert_not_called()
+        self.delete_record.assert_not_called()
+
+
+    def check_read_stops_cleanup(self, failing, command):
+        # La lettura fallita è la prima chiamata che arriva al client finto.
+        fake = FakeP4([completed(returncode=1, stderr="Connect to server failed")])
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_cleanup(["--user", "mario_rossi"], fake=fake, **{failing: getattr(p4c, failing)})
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn(f"ERRORE: p4 {command} fallito: Connect to server failed", self.out.getvalue())
+        for name in ("remove_user_from_group", "delete_workspace", "delete_user"):
+            self.p4[name].assert_not_called()
+        self.patch_status.assert_not_called()
+
+    def test_p4_clients_fallito_ferma_tutto_prima_di_cancellare(self):
+        self.check_read_stops_cleanup("user_workspaces", "clients")
+
+    def test_p4_changes_fallito_ferma_tutto_prima_di_cancellare(self):
+        self.check_read_stops_cleanup("pending_changes", "changes")
+
 
 class TestPruneNonCancellaLutenteOrfanoSeUnErroreCePrecedente(unittest.TestCase):
     def test_delete_user_non_chiamato_se_delete_workspace_e_fallito(self):
@@ -706,10 +769,8 @@ class TestPruneNonCancellaLutenteOrfanoSeUnErroreCePrecedente(unittest.TestCase)
              mock.patch.object(p4c, "ask_p4_connection", return_value=fake), \
              mock.patch.object(p4c, "connect", return_value=completed()), \
              mock.patch.object(perforce_prune, "get_all_users", return_value=["orfano"]), \
-             mock.patch.object(perforce_prune, "get_users_in_groups", return_value=set()), \
-             mock.patch.object(perforce_prune, "get_users_in_protections", return_value=set()), \
-             mock.patch.object(perforce_prune, "get_groups_in_protections", return_value=set()), \
-             mock.patch.object(perforce_prune, "get_all_groups", return_value=[]), \
+             mock.patch.object(perforce_prune, "get_group_specs", return_value={}), \
+             mock.patch.object(perforce_prune, "get_protections", return_value=(set(), set())), \
              mock.patch.object(p4c, "pending_changes", return_value=[]), \
              mock.patch.object(p4c, "user_workspaces", return_value=["ws1"]), \
              mock.patch.object(p4c, "delete_workspace", return_value=(False, "boom")), \
@@ -731,10 +792,8 @@ class TestPruneNonCancellaLutenteOrfanoSeUnErroreCePrecedente(unittest.TestCase)
              mock.patch.object(p4c, "ask_p4_connection", return_value=fake), \
              mock.patch.object(p4c, "connect", return_value=completed()), \
              mock.patch.object(perforce_prune, "get_all_users", return_value=["fallito", "pulito"]), \
-             mock.patch.object(perforce_prune, "get_users_in_groups", return_value=set()), \
-             mock.patch.object(perforce_prune, "get_users_in_protections", return_value=set()), \
-             mock.patch.object(perforce_prune, "get_groups_in_protections", return_value=set()), \
-             mock.patch.object(perforce_prune, "get_all_groups", return_value=[]), \
+             mock.patch.object(perforce_prune, "get_group_specs", return_value={}), \
+             mock.patch.object(perforce_prune, "get_protections", return_value=(set(), set())), \
              mock.patch.object(p4c, "pending_changes", return_value=[]), \
              mock.patch.object(p4c, "user_workspaces", return_value=["ws1"]), \
              mock.patch.object(p4c, "delete_workspace", delete_workspace_mock), \
@@ -746,6 +805,150 @@ class TestPruneNonCancellaLutenteOrfanoSeUnErroreCePrecedente(unittest.TestCase)
             "[kept] User 'fallito' kept: 1 object(s) above could not be removed",
             out.getvalue(),
         )
+
+
+class FakePruneServer(FakeP4):
+    """Server finto per perforce_prune: utenti, gruppi e protezioni."""
+
+    def __init__(self, users, groups, protections, fail=(), answers=None):
+        super().__init__()
+        self.users = users
+        self.groups = groups          # nome -> (Users:, Subgroups:)
+        self.protections = protections
+        self.fail = set(fail)         # comandi che falliscono, es. {("protect", "-o")}
+        self.answers = answers or {}  # risposte imposte, es. output non leggibile
+
+    def run(self, *args, stdin_text=None):
+        self.calls.append((args, stdin_text))
+        if args in self.fail:
+            return completed(returncode=1, stderr="You don't have permission for this operation.")
+        if args in self.answers:
+            return completed(stdout=self.answers[args])
+        if args == ("users",):
+            return completed(stdout="".join(users_line(u) for u in self.users))
+        if args == ("groups",):
+            return completed(stdout="".join(f"{g}\n" for g in self.groups))
+        if args[:2] == ("group", "-o"):
+            users, subgroups = self.groups[args[2]]
+            return completed(stdout=(
+                f"Group:\t{args[2]}\n\nSubgroups:\n" + "".join(f"\t{g}\n" for g in subgroups)
+                + "\nUsers:\n" + "".join(f"\t{u}\n" for u in users)))
+        if args == ("protect", "-o"):
+            return completed(stdout="Protections:\n" + "".join(f"\t{p}\n" for p in self.protections))
+        return completed()
+
+    def deleted_users(self):
+        return [c[0][-1] for c in self.calls if c[0][:2] == ("user", "-d")]
+
+    def deletions(self):
+        return [c[0] for c in self.calls if "-d" in c[0]]
+
+
+PRUNE_PROTECTIONS = ["super user admin * //...", "write group Alfa * //Alfa/..."]
+
+
+def run_prune(server):
+    """perforce_prune.main() col server finto. Ritorna (output, SystemExit o None)."""
+    stopped = None
+    with mock.patch.object(sys, "argv", ["perforce_prune.py"]), \
+         mock.patch("builtins.input", return_value="CONFIRM"), \
+         mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+         mock.patch.object(p4c, "ask_p4_connection", return_value=server), \
+         mock.patch.object(p4c, "connect", return_value=completed()):
+        try:
+            perforce_prune.main()
+        except SystemExit as e:
+            stopped = e
+        finally:
+            perforce_prune.P4 = None
+    return out.getvalue(), stopped
+
+
+class TestPruneSiFermaSeUnaLetturaFallisce(unittest.TestCase):
+    def server(self, **kwargs):
+        return FakePruneServer(["admin", "mario_rossi", "orfano"],
+                               {"Alfa": (["mario_rossi"], [])}, PRUNE_PROTECTIONS, **kwargs)
+
+    def check_abort(self, server):
+        out, stopped = run_prune(server)
+        self.assertEqual(stopped.code if stopped else None, 1)
+        self.assertIn("Prune aborted: nothing was listed or deleted.", out)
+        self.assertNotIn("ORPHANED USERS", out)
+        self.assertEqual(server.deletions(), [])
+        return out
+
+    def test_senza_errori_il_vero_orfano_viene_cancellato(self):
+        # Senza questo i test sotto passerebbero anche con un prune che non
+        # cancella mai niente.
+        server = self.server()
+        run_prune(server)
+        self.assertEqual(server.deleted_users(), ["orfano"])
+
+    def test_protect_fallito_non_elenca_ne_cancella(self):
+        # Il caso dell'audit: login non super, 'p4 users' va e 'p4 protect' no.
+        out = self.check_abort(self.server(fail={("protect", "-o")}))
+        self.assertIn("'p4 protect -o' failed", out)
+
+    def test_groups_fallito_non_elenca_ne_cancella(self):
+        out = self.check_abort(self.server(fail={("groups",)}))
+        self.assertIn("'p4 groups' failed", out)
+
+    def test_group_o_fallito_non_elenca_ne_cancella(self):
+        out = self.check_abort(self.server(fail={("group", "-o", "Alfa")}))
+        self.assertIn("'p4 group -o Alfa' failed", out)
+
+    def test_protezioni_non_leggibili_non_elencano_ne_cancellano(self):
+        # Exit 0 ma niente campo Protections: non si sa chi ha accesso.
+        self.check_abort(self.server(answers={("protect", "-o"): "Errore inatteso\n"}))
+
+
+class TestPruneTrattieneLutenteSeNonSiLeggonoISuoiOggetti(unittest.TestCase):
+    # L'orfano di cui non si leggono workspace o changelist resta; gli altri no.
+    def check_kept(self, failing):
+        server = FakePruneServer(["admin", "mario_rossi", "orfano", "rotto"],
+                                 {"Alfa": (["mario_rossi"], [])}, PRUNE_PROTECTIONS, fail={failing})
+        out, stopped = run_prune(server)
+        self.assertIsNone(stopped)
+        self.assertEqual(server.deleted_users(), ["orfano"])
+        self.assertIn("[kept] User 'rotto' kept: its changelists and workspaces could not be read", out)
+        self.assertIn("PRUNE COMPLETE: 1 removed, 1 errors", out)
+
+    def test_clients_fallito_trattiene_l_utente(self):
+        self.check_kept(("clients", "-u", "rotto"))
+
+    def test_changes_fallito_trattiene_l_utente(self):
+        self.check_kept(("changes", "-u", "rotto", "-s", "pending"))
+
+
+class TestPruneRiconosceLAccessoNonLetterale(unittest.TestCase):
+    def deleted(self, users, groups, protections):
+        server = FakePruneServer(["admin", *users, "orfano"], groups,
+                                 ["super user admin * //...", *protections])
+        _, stopped = run_prune(server)
+        self.assertIsNone(stopped)
+        return server.deleted_users()
+
+    def test_riga_user_con_jolly_da_accesso(self):
+        deleted = self.deleted(["stud1"], {}, ["write user stud* * //Corsi/..."])
+        self.assertEqual(deleted, ["orfano"])
+
+    def test_membro_di_un_subgroup_di_un_gruppo_protetto_ha_accesso(self):
+        # Beta sta in Alfa (protetto) e Alfa in Beta: anche il giro va gestito.
+        groups = {"Alfa": ([], ["Beta"]), "Beta": (["anna_bianchi"], ["Alfa"])}
+        deleted = self.deleted(["anna_bianchi"], groups, ["write group Alfa * //Alfa/..."])
+        self.assertEqual(deleted, ["orfano"])
+
+    def test_nome_con_altre_maiuscole_ha_accesso(self):
+        # Server case-insensitive: l'account è Mario_Rossi, lo spec dice mario_rossi.
+        deleted = self.deleted(["Mario_Rossi"], {"Alfa": (["mario_rossi"], [])},
+                               ["write group Alfa * //Alfa/..."])
+        self.assertEqual(deleted, ["orfano"])
+
+    def test_riga_di_esclusione_non_da_accesso(self):
+        # Scelta: '-//...' toglie accesso, non lo dà. Contarla come accesso
+        # farebbe di 'list user * * -//x/...' uno scudo per tutti.
+        deleted = self.deleted([], {}, ["write user orfano * -//Alfa/..."])
+        self.assertEqual(deleted, ["orfano"])
 
 
 # ── get_all_users() esclude account admin/servizio (contratto 3c) ──
