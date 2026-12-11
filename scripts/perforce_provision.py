@@ -184,16 +184,19 @@ def canonical_team(team: str, known=()) -> str:
 
 
 def create_user(username: str, full_name: str, email: str, password: str = None,
-                dry_run: bool = False) -> str | None:
-    """Il nome dell'account sul server, None se non c'è e non si è potuto creare."""
+                dry_run: bool = False) -> tuple[str | None, bool]:
+    """
+    (nome dell'account sul server, True se l'ha creato questa chiamata). Il
+    nome è None se l'account non c'è e non si è potuto creare.
+    """
     try:
         existing = p4c.find_user(P4, username)
     except P4Error as e:
         print(f"    [ERRORE] Utente '{username}' non verificato: {e}")
-        return None
+        return None, False
     if existing:
         print(f"    [skip] Utente '{existing}' già esistente")
-        return existing
+        return existing, False
 
     # Nome ed email arrivano dal form pubblico: tab e a capo spezzerebbero lo
     # spec e permetterebbero di iniettare campi che non abbiamo scritto noi.
@@ -205,12 +208,12 @@ def create_user(username: str, full_name: str, email: str, password: str = None,
 
     if dry_run:
         print(f"    [dry-run] Creerebbe l'utente '{username}'")
-        return username
+        return username, True
 
     result = P4.run("user", "-f", "-i", stdin_text=spec)
     if result.returncode != 0:
         print(f"    [ERRORE] Creazione utente '{username}' fallita: {result.stderr.strip()}")
-        return None
+        return None, False
 
     print(f"    [creato] Utente '{username}'")
 
@@ -221,7 +224,7 @@ def create_user(username: str, full_name: str, email: str, password: str = None,
         else:
             print(f"    [ATTENZIONE] Password non impostata per '{username}': {result.stderr.strip()}")
 
-    return username
+    return username, True
 
 
 def create_group(group_name: str, dry_run: bool = False) -> bool:
@@ -425,6 +428,21 @@ def confirm_join(username: str, team: str, dry_run: bool = False) -> bool:
     return answer.strip().lower() in ("s", "si", "sì", "y", "yes")
 
 
+def confirm_existing_account(p4_name: str, team: str, dry_run: bool = False) -> bool:
+    """
+    Chiede conferma prima di mettere in un team un account che c'era già sul
+    server e che questo giro non ha creato: un account di servizio o fatto a
+    mano non ha record nel KV, e chiunque può registrarsi col suo nome dal form
+    pubblico. L'email del record non prova niente: la scrive chi si registra.
+    """
+    if dry_run:
+        print(f"    [dry-run] Account '{p4_name}' già esistente: chiederebbe conferma")
+        return True
+    answer = input(f"    L'account '{p4_name}' esisteva già sul server e NON è stato creato "
+                   f"da questo giro: aggiungerlo al team '{team}'? [s/N] ")
+    return answer.strip().lower() in ("s", "si", "sì", "y", "yes")
+
+
 def export_xlsx(rows: list[dict], path: Path) -> None:
     """Scrive l'XLSX in locale. Il file contiene dati personali."""
     try:
@@ -590,6 +608,15 @@ Esempi:
                   f"record lasciato pending: correggilo o cancellalo nel KV")
             continue
 
+        # L'account con cui si è connessi è già sul server e non è di uno
+        # studente: niente team, niente gruppi. Il confronto ignora le
+        # maiuscole perché un server case-insensitive le ignora: nel dubbio si
+        # salta, e l'operatore decide a mano.
+        if username.lower() == P4.user.lower():
+            print(f"    [saltato] '{username}' è l'account con cui sei connesso: "
+                  f"nessun gruppo modificato, record lasciato pending")
+            continue
+
         all_ok = True
 
         # 1. Protezione, gruppo e depot, una volta per team e prima degli
@@ -619,7 +646,16 @@ Esempi:
             continue
         else:
             # 2. Utente
-            p4_name = create_user(username, full_name, email, initial_password, args.dry_run)
+            p4_name, created = create_user(username, full_name, email, initial_password,
+                                           args.dry_run)
+
+            # Un account che c'era già non si adotta senza conferma, anche in
+            # un team nuovo. Il record resta 'pending' finché non lo si conferma.
+            if p4_name and not created and not confirm_existing_account(p4_name, team,
+                                                                        args.dry_run):
+                print(f"    [saltato] '{p4_name}' non aggiunto al team '{team}': "
+                      f"record lasciato pending")
+                continue
 
             # 3. Utente nel gruppo, con la grafia che ha sul server: è quella
             # che perforce_prune e perforce_cleanup cercano negli spec. Senza
