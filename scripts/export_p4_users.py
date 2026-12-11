@@ -208,7 +208,8 @@ def main():
 
     if args.csv:
         args.csv.parent.mkdir(parents=True, exist_ok=True)
-        with open(args.csv, "w", newline="", encoding="utf-8") as f:
+        # Un byte non UTF-8 letto da p4 diventa \udcXX invece di fermare la scrittura.
+        with open(args.csv, "w", newline="", encoding="utf-8", errors="backslashreplace") as f:
             writer = csv.DictWriter(f, fieldnames=FIELDS)
             writer.writeheader()
             writer.writerows(rows)

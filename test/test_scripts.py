@@ -133,6 +133,38 @@ class TestP4Client(unittest.TestCase):
     def test_env_senza_password_non_imposta_p4passwd(self):
         self.assertNotIn("P4PASSWD", p4c.P4Client("s:1666", "admin").env())
 
+    def test_run_legge_byte_non_utf8_e_li_riscrive_identici(self):
+        # FullName e descrizioni li scrivono gli studenti: un byte che la codifica
+        # di sistema non decodifica fermava export, cleanup e prune a metà giro.
+        # Il finto p4 è il Python dei test: con -o risponde con quei byte, con -i
+        # ripete su stderr, in esadecimale, i byte ricevuti su stdin.
+        grezzo = b"FullName:\t\xe9 \xc3\x81 \x81\n"
+        finto_p4 = (f"import sys\n"
+                    f"if '-i' in sys.argv:\n"
+                    f"    sys.stderr.write(sys.stdin.buffer.read().hex())\n"
+                    f"else:\n"
+                    f"    sys.stdout.buffer.write({grezzo!r})\n")
+        vero_run = subprocess.run
+        client = p4c.P4Client("server:1666", "admin")
+        with mock.patch.object(p4c.subprocess, "run", side_effect=lambda cmd, **kwargs:
+                               vero_run([sys.executable, "-c", finto_p4, *cmd[1:]], **kwargs)):
+            letto = client.run("user", "-o", "mario_rossi")
+            scritto = client.run("user", "-i", stdin_text=letto.stdout)
+        self.assertEqual(letto.returncode, 0)
+        # In modo testo l'a capo scritto su stdin diventa quello del sistema, come prima.
+        self.assertEqual(bytes.fromhex(scritto.stderr), grezzo.replace(b"\n", os.linesep.encode()))
+
+    def test_uno_script_lanciato_direttamente_stampa_i_surrogati_senza_fermarsi(self):
+        # «python scripts/X.py» non passa dal runner: è p4_common, importato da
+        # tutti gli script Perforce, a non far morire print() su un \udcXX.
+        codice = ("import sys; sys.path.insert(0, sys.argv[1]); import p4_common; "
+                  "print('ws_\\udce9 \\ud800')")
+        env = dict(os.environ, PYTHONIOENCODING="utf-8:strict")
+        esito = subprocess.run([sys.executable, "-c", codice, str(Path(p4c.__file__).parent)],
+                               capture_output=True, env=env)
+        self.assertEqual(esito.returncode, 0, esito.stderr)
+        self.assertIn(b"ws_\\udce9 \\ud800", esito.stdout)
+
 
 # ── Spec dei gruppi ─────────────────────────────────────────────
 GROUP_SPEC = (
@@ -1285,7 +1317,7 @@ class TestProvisionMain(unittest.TestCase):
         with contextlib.ExitStack() as stack:
             enter = stack.enter_context
             enter(mock.patch.object(sys, "argv", ["perforce_provision.py", *argv]))
-            enter(mock.patch("sys.stdout", new_callable=io.StringIO))
+            self.out = enter(mock.patch("sys.stdout", new_callable=io.StringIO))
             enter(mock.patch.object(store, "worker_url", return_value="https://worker.test"))
             enter(mock.patch.object(store, "get_admin_token", return_value="tok"))
             enter(mock.patch.object(store, "fetch_users", return_value=rows))
@@ -1413,6 +1445,20 @@ class TestProvisionMain(unittest.TestCase):
         statuses = self.run_provision(FakeServer(), [pending_row("mario_rossi", "Alfa")], create_fails=True)
         self.assertEqual(statuses, ["error"])
         self.add_user_to_group.assert_not_called()
+
+    def test_record_con_surrogato_isolato_saltato_senza_fermare_gli_altri(self):
+        # Il Worker accettava "\ud800" nel nome: lo spec non si codificava e il giro
+        # si fermava prima di patch_status, lasciando pending anche chi era già creato.
+        server = FakeServer()
+        veleno = dict(pending_row("mario_rossi", "Beta"), full_name="Mario \ud800")
+        rows = [pending_row("anna_bianchi", "Alfa"), veleno, pending_row("luca_verdi", "Alfa")]
+        statuses = self.run_provision(server, rows)
+        self.assertEqual(statuses, ["created", "created"])
+        self.assertEqual([c.args[0] for c in self.create_user.call_args_list],
+                         ["anna_bianchi", "luca_verdi"])
+        self.assertNotIn("Beta", server.depots)  # il suo team non viene preparato
+        self.assertEqual(veleno["status"], "pending")
+        self.assertIn("[saltato] 'mario_rossi'", self.out.getvalue())
 
     def test_dry_run_con_varianti_di_maiuscole_mostra_un_solo_team(self):
         server = FakeServer()
