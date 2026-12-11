@@ -211,8 +211,14 @@ Esempi:
     # L'account si cancella solo se non gli resta accesso da nessuna parte.
     drop_account = exists_on_p4 and not args.keep_account and not leftover_groups
 
-    all_workspaces = p4c.user_workspaces(P4, username) if exists_on_p4 else []
-    all_changes = p4c.pending_changes(P4, username) if exists_on_p4 else []
+    try:
+        all_workspaces = p4c.user_workspaces(P4, username) if exists_on_p4 else []
+        all_changes = p4c.pending_changes(P4, username) if exists_on_p4 else []
+    except P4Error as e:
+        # "Niente da cancellare" sbagliato: l'account sparirebbe lasciando
+        # workspace e changelist che nessuno script rivede più.
+        print(f"ERRORE: {e}")
+        sys.exit(1)
 
     shared_workspaces = []
     unreadable_workspaces = []

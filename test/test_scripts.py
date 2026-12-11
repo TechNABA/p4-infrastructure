@@ -238,6 +238,20 @@ class TestUserGroups(unittest.TestCase):
             p4c.user_groups(client, "mario_rossi")
 
 
+class TestLettureDiWorkspaceEChangelist(unittest.TestCase):
+    # "Niente da cancellare" sbagliato: `user -d -f` lascerebbe orfani
+    # workspace e changelist che nessuno script rivede più.
+    def test_clients_fallito_non_passa_per_nessun_workspace(self):
+        client = FakeP4([completed(returncode=1, stderr="Connect to server failed")])
+        with self.assertRaises(p4c.P4Error):
+            p4c.user_workspaces(client, "mario_rossi")
+
+    def test_changes_fallito_non_passa_per_nessuna_changelist(self):
+        client = FakeP4([completed(returncode=1, stderr="Connect to server failed")])
+        with self.assertRaises(p4c.P4Error):
+            p4c.pending_changes(client, "mario_rossi")
+
+
 class TestViewDepots(unittest.TestCase):
     def test_estrae_i_depot_dalla_view(self):
         spec = (
@@ -727,6 +741,24 @@ class TestCleanupNonToccaIlKvSePerforceHaFallito(unittest.TestCase):
         self.delete_record.assert_not_called()
 
 
+    def check_read_stops_cleanup(self, failing, command):
+        # La lettura fallita è la prima chiamata che arriva al client finto.
+        fake = FakeP4([completed(returncode=1, stderr="Connect to server failed")])
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_cleanup(["--user", "mario_rossi"], fake=fake, **{failing: getattr(p4c, failing)})
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn(f"ERRORE: p4 {command} fallito: Connect to server failed", self.out.getvalue())
+        for name in ("remove_user_from_group", "delete_workspace", "delete_user"):
+            self.p4[name].assert_not_called()
+        self.patch_status.assert_not_called()
+
+    def test_p4_clients_fallito_ferma_tutto_prima_di_cancellare(self):
+        self.check_read_stops_cleanup("user_workspaces", "clients")
+
+    def test_p4_changes_fallito_ferma_tutto_prima_di_cancellare(self):
+        self.check_read_stops_cleanup("pending_changes", "changes")
+
+
 class TestPruneNonCancellaLutenteOrfanoSeUnErroreCePrecedente(unittest.TestCase):
     def test_delete_user_non_chiamato_se_delete_workspace_e_fallito(self):
         fake = FakeP4()
@@ -868,6 +900,24 @@ class TestPruneSiFermaSeUnaLetturaFallisce(unittest.TestCase):
     def test_protezioni_non_leggibili_non_elencano_ne_cancellano(self):
         # Exit 0 ma niente campo Protections: non si sa chi ha accesso.
         self.check_abort(self.server(answers={("protect", "-o"): "Errore inatteso\n"}))
+
+
+class TestPruneTrattieneLutenteSeNonSiLeggonoISuoiOggetti(unittest.TestCase):
+    # L'orfano di cui non si leggono workspace o changelist resta; gli altri no.
+    def check_kept(self, failing):
+        server = FakePruneServer(["admin", "mario_rossi", "orfano", "rotto"],
+                                 {"Alfa": (["mario_rossi"], [])}, PRUNE_PROTECTIONS, fail={failing})
+        out, stopped = run_prune(server)
+        self.assertIsNone(stopped)
+        self.assertEqual(server.deleted_users(), ["orfano"])
+        self.assertIn("[kept] User 'rotto' kept: its changelists and workspaces could not be read", out)
+        self.assertIn("PRUNE COMPLETE: 1 removed, 1 errors", out)
+
+    def test_clients_fallito_trattiene_l_utente(self):
+        self.check_kept(("clients", "-u", "rotto"))
+
+    def test_changes_fallito_trattiene_l_utente(self):
+        self.check_kept(("changes", "-u", "rotto", "-s", "pending"))
 
 
 class TestPruneRiconosceLAccessoNonLetterale(unittest.TestCase):

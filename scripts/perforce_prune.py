@@ -250,8 +250,11 @@ Examples:
     print(f"ORPHANED USERS: {len(orphaned)} user(s) with no depot access")
     print(f"{'═' * 60}")
     for u in sorted(orphaned):
-        ws_count = len(p4c.user_workspaces(P4, u))
-        ws_info = f"({ws_count} workspace{'s' if ws_count != 1 else ''})" if ws_count > 0 else ""
+        try:
+            ws_count = len(p4c.user_workspaces(P4, u))
+            ws_info = f"({ws_count} workspace{'s' if ws_count != 1 else ''})" if ws_count > 0 else ""
+        except p4c.P4Error:
+            ws_info = "(workspaces unreadable: user will be kept)"
         print(f"  {u:<30} {ws_info}")
 
     print(f"\nProtected users (will NOT be removed): {', '.join(sorted(keep))}")
@@ -275,8 +278,19 @@ Examples:
 
         user_errors = 0
 
+        # A failed read would look like "nothing to delete", and `user -d -f`
+        # would then leave the user's changelists and workspaces behind for good.
+        try:
+            changes = p4c.pending_changes(P4, user)
+            workspaces = p4c.user_workspaces(P4, user)
+        except p4c.P4Error as e:
+            print(f"  [ERROR] {e}")
+            print(f"  [kept] User '{user}' kept: its changelists and workspaces could not be read")
+            errors += 1
+            continue
+
         # Pending changelists first: they keep files open and block the account
-        for change in p4c.pending_changes(P4, user):
+        for change in changes:
             ok, err = p4c.delete_pending_change(P4, change, args.dry_run)
             if ok:
                 print(f"  [{tag or 'deleted'}] Changelist {change}")
@@ -286,7 +300,7 @@ Examples:
                 user_errors += 1
 
         # Then workspaces
-        for ws in p4c.user_workspaces(P4, user):
+        for ws in workspaces:
             ok, err = p4c.delete_workspace(P4, ws, args.dry_run)
             if ok:
                 print(f"  [{tag or 'deleted'}] Workspace '{ws}'")
