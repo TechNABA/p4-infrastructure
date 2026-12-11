@@ -395,6 +395,19 @@ class RunnerTest(unittest.TestCase):
         for nome in runner.SCRIPT:
             self.assertIn(nome, fuori.getvalue())
 
+    def test_a_surrogate_read_from_p4_does_not_stop_the_output(self):
+        # P4Client.run legge con surrogateescape: un byte non UTF-8 arriva come
+        # surrogato isolato, e su un flusso UTF-8 stretto print() fallirebbe.
+        finto = types.SimpleNamespace(main=lambda: print("ws_\udce9 \ud800"))
+        fuori = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        with mock.patch.object(runner, "carica", return_value=finto), \
+             mock.patch.object(sys, "argv", sys.argv), \
+             mock.patch.object(sys, "stdout", fuori), \
+             mock.patch.object(sys, "stderr", io.TextIOWrapper(io.BytesIO())):
+            self.assertEqual(runner.main(["kv_status"]), 0)
+            fuori.flush()
+        self.assertIn(b"ws_\\udce9 \\ud800", fuori.buffer.getvalue())
+
     def test_a_real_script_answers_to_help(self):
         fuori = io.StringIO()
         with contextlib.redirect_stdout(fuori), self.assertRaises(SystemExit) as uscita:

@@ -74,7 +74,8 @@ def main():
 
     if args.csv:
         args.csv.parent.mkdir(parents=True, exist_ok=True)
-        with open(args.csv, "w", newline="", encoding="utf-8") as f:
+        # Un surrogato isolato in un record (il Worker li accettava) diventa \udXXX.
+        with open(args.csv, "w", newline="", encoding="utf-8", errors="backslashreplace") as f:
             writer = csv.DictWriter(f, fieldnames=FIELDS)
             writer.writeheader()
             writer.writerows(users)

@@ -577,6 +577,17 @@ Esempi:
         print(f"Elaborazione: {username}")
         print(f"  Team: {team} | Tesista: {user.get('tesista', 'no')} | Anno: {user.get('anno_corso', '') or '—'}")
 
+        # Nome ed email vanno nello spec dell'utente: un surrogato UTF-16 isolato
+        # (il Worker li accettava) non si codifica e fermerebbe il giro prima di
+        # aggiornare gli status degli altri. Si controlla prima di toccare il team.
+        try:
+            full_name.encode("utf-8")
+            email.encode("utf-8")
+        except UnicodeEncodeError:
+            print(f"    [saltato] '{username}': nome completo o email con caratteri non validi, "
+                  f"record lasciato pending: correggilo o cancellalo nel KV")
+            continue
+
         all_ok = True
 
         # 1. Protezione, gruppo e depot, una volta per team e prima degli

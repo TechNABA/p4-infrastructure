@@ -25,6 +25,12 @@ import re
 import subprocess
 import sys
 
+# Un byte che P4Client.run non sa decodificare arriva come surrogato isolato: a
+# schermo diventa una sequenza \udcXX invece di interrompere lo script a metà.
+for _flusso in (sys.stdout, sys.stderr):
+    if hasattr(_flusso, "reconfigure"):
+        _flusso.reconfigure(errors="backslashreplace")
+
 
 # Username, gruppi, depot e workspace. Perforce accetterebbe di più, ma questo
 # è tutto ciò che il nostro flusso genera: quello che non rientra è sospetto.
@@ -88,11 +94,16 @@ class P4Client:
 
     def run(self, *args: str, stdin_text: str = None) -> subprocess.CompletedProcess:
         """Esegue `p4` con gli argomenti come lista: nessuna shell di mezzo."""
+        # Nomi e descrizioni li scrivono gli studenti: con la codifica di sistema un byte
+        # non valido fa fallire la lettura. Così si legge tutto, e uno spec riletto e
+        # riscritto (group -o → group -i) torna a Perforce con gli stessi byte.
         return subprocess.run(
             ["p4", *[str(a) for a in args]],
             shell=False,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
             input=stdin_text,
             env=self.env(),
         )

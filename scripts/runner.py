@@ -36,9 +36,10 @@ def main(argv):
         print("Script: " + ", ".join(SCRIPT))
         return 2
     # L'output usa caratteri di box-drawing: senza UTF-8 muore su una console non UTF-8.
+    # backslashreplace: i byte non decodificabili letti da p4 escono come \udcXX.
     for flusso in (sys.stdout, sys.stderr):
         if hasattr(flusso, "reconfigure"):
-            flusso.reconfigure(encoding="utf-8")
+            flusso.reconfigure(encoding="utf-8", errors="backslashreplace")
     modulo = carica(argv[0])
     sys.argv = [argv[0] + ".py", *argv[1:]]
     modulo.main()
