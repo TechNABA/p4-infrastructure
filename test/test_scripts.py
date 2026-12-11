@@ -1392,9 +1392,45 @@ class TestProvisionMain(unittest.TestCase):
         self.add_user_to_group.assert_called_once()
 
     def test_team_creato_in_questo_giro_non_chiede_conferma(self):
-        self.run_provision(FakeServer(), [pending_row("mario_rossi", "Alfa"),
-                                          pending_row("anna_bianchi", "Alfa")])
+        statuses = self.run_provision(FakeServer(), [pending_row("mario_rossi", "Alfa"),
+                                                     pending_row("anna_bianchi", "Alfa")])
         self.input.assert_not_called()
+        self.assertEqual(statuses, ["created", "created"])
+
+    def test_team_con_solo_il_depot_chiede_conferma(self):
+        # Gruppo sparito con l'ultimo membro, depot e protezione rimasti: chi
+        # ricrea il gruppo otterrebbe la scrittura sui file del vecchio team.
+        server = FakeServer(depots=["Alfa"], protections=PROTECT_SPEC + team_line("Alfa"))
+        statuses = self.run_provision(server, [pending_row("intruso", "alfa")], answer="")
+        self.assertEqual(statuses, [])
+        self.input.assert_called_once()
+        self.create_user.assert_not_called()
+        self.add_user_to_group.assert_not_called()
+
+    def test_elenco_gruppi_non_leggibile_chiede_conferma(self):
+        # Le letture di `p4 groups`: 1ª canonical_team, 2ª la verifica "c'era
+        # già" in main(), 3ª create_group. Fallisce la 2ª: nel dubbio il team
+        # vale come esistente. Senza depot è proprio il None a decidere.
+        class GruppiNonLeggibiliUnaVolta(FakeServer):
+            letture = 0
+
+            def run(self, *args, stdin_text=None):
+                if args == ("groups",):
+                    self.letture += 1
+                    if self.letture == 2:
+                        self.calls.append((args, stdin_text))
+                        return completed(returncode=1, stderr="timeout")
+                return super().run(*args, stdin_text=stdin_text)
+
+        for depots in (["Alfa"], []):
+            with self.subTest(depots=depots):
+                server = GruppiNonLeggibiliUnaVolta(groups=["Alfa"], depots=depots,
+                                                    protections=PROTECT_SPEC + team_line("Alfa"))
+                statuses = self.run_provision(server, [pending_row("intruso", "Alfa")], answer="")
+                self.assertEqual(server.letture, 3)
+                self.assertEqual(statuses, [])
+                self.input.assert_called_once()
+                self.add_user_to_group.assert_not_called()
 
     def test_dry_run_su_team_esistente_non_chiede_input(self):
         server = FakeServer(groups=["Alfa"], depots=["Alfa"],

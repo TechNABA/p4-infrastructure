@@ -412,14 +412,16 @@ def setup_team(team: str, dry_run: bool = False) -> bool:
 
 def confirm_join(username: str, team: str, dry_run: bool = False) -> bool:
     """
-    Chiede conferma prima di aggiungere un utente a un team che esisteva già:
-    nessuno ha verificato che il richiedente ne faccia parte. In dry-run avvisa
-    soltanto, come ogni altra scrittura.
+    Chiede conferma prima di aggiungere un utente a un team che esisteva già
+    (gruppo o depot) o che non si è potuto verificare: nessuno ha verificato
+    che il richiedente ne faccia parte. In dry-run avvisa soltanto, come ogni
+    altra scrittura.
     """
     if dry_run:
         print(f"    [dry-run] Team '{team}' già esistente: chiederebbe conferma per '{username}'")
         return True
-    answer = input(f"    Il team '{team}' esiste già: aggiungere '{username}'? [s/N] ")
+    answer = input(f"    Il team '{team}' esiste già o non è verificabile: "
+                   f"aggiungere '{username}'? [s/N] ")
     return answer.strip().lower() in ("s", "si", "sì", "y", "yes")
 
 
@@ -543,7 +545,7 @@ Esempi:
     # "staff" sono due team diversi e l'uno non deve decidere per l'altro.
     resolved = {}         # team come scritto nel record → nome usato su Perforce
     failed_teams = set()  # nomi (già risolti) dei team rifiutati o non configurati
-    existing_teams = {}   # nome risolto → il gruppo c'era già prima di questo giro
+    existing_teams = {}   # nome risolto → gruppo o depot c'era già prima di questo giro
     status_updates = []
     success_count = 0
     error_count = 0
@@ -596,7 +598,11 @@ Esempi:
         if team not in resolved:
             name = canonical_team(team, resolved.values())
             if name not in resolved.values():
-                existing_teams[name] = p4_group_exists(name) is True
+                # Il team c'era già se ne resta il gruppo o il depot: perforce_cleanup
+                # lascia depot e protezione, e Perforce cancella il gruppo con
+                # l'ultimo membro. Chi lo ricrea non deve ereditarne i file senza
+                # conferma. Un elenco non leggibile (None) vale come "c'era".
+                existing_teams[name] = (p4_group_exists(name), p4_depot_exists(name)) != (False, False)
                 if not setup_team(name, args.dry_run):
                     failed_teams.add(name)
             resolved[team] = name
