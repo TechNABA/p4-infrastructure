@@ -192,7 +192,13 @@ Esempi:
     # La grafia del server è quella negli spec dei gruppi. Il KV confronta gli
     # username in minuscolo, quindi va bene anche per i record.
     username = p4_name or username
-    p4_groups = p4c.user_groups(P4, username) if exists_on_p4 else []
+    try:
+        p4_groups = p4c.user_groups(P4, username) if exists_on_p4 else []
+    except P4Error as e:
+        # Senza i gruppi non si sa se gli restano altri team: ci si ferma
+        # prima di toccare qualunque cosa.
+        print(f"ERRORE: {e}")
+        sys.exit(1)
 
     if team_filter:
         # Solo il gruppo indicato, e solo se l'utente ci sta davvero dentro.

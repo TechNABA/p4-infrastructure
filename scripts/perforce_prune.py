@@ -20,6 +20,7 @@ Usage:
 """
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -40,55 +41,128 @@ P4 = None
 # ══════════════════════════════════════════════════════════════
 
 
+def read(*args: str) -> str:
+    """
+    Output of a read-only p4 command. A failure raises P4Error and aborts the
+    whole prune: a missing piece of the access picture makes users who do have
+    access look orphaned, and one CONFIRM later they are deleted.
+    """
+    result = P4.run(*args)
+    if result.returncode != 0:
+        raise p4c.P4Error(f"'p4 {' '.join(args)}' failed: {result.stderr.strip()}")
+    return result.stdout
+
+
 def get_all_users() -> list[str]:
     """Get all Perforce usernames."""
-    result = P4.run("users")
     users = []
-    for line in result.stdout.strip().split("\n"):
+    for line in read("users").strip().split("\n"):
         if line.strip():
+            # Lines look like: mario_rossi <email> (Full Name) accessed 2026/01/01
+            if not re.match(r"\S+ <", line):
+                raise p4c.P4Error(f"unexpected line in 'p4 users': {line!r}")
             users.append(line.split(" ")[0])
     return users
 
 
 def get_all_groups() -> list[str]:
-    result = P4.run("groups")
-    return [line.strip() for line in result.stdout.strip().split("\n") if line.strip()]
+    return [line.strip() for line in read("groups").strip().split("\n") if line.strip()]
 
 
-def get_users_in_groups() -> set[str]:
-    """Get all users who belong to at least one group."""
-    users_with_groups = set()
+def get_group_specs() -> dict[str, tuple[list[str], list[str]]]:
+    """
+    Users: and Subgroups: of every group, keyed by lowercase name. Groups that
+    differ only in case are merged: on a case-sensitive server that can only
+    grant more access, never less.
+    """
+    specs = {}
     for group_name in get_all_groups():
-        spec = P4.run("group", "-o", group_name)
-        users_with_groups.update(p4c.parse_group_members(spec.stdout))
-    return users_with_groups
+        spec = read("group", "-o", group_name)
+        if not re.search(r"^Group:", spec, re.M):
+            raise p4c.P4Error(f"'p4 group -o {group_name}' returned no group spec")
+        users, subgroups = specs.setdefault(group_name.lower(), ([], []))
+        users.extend(p4c.parse_group_members(spec))
+        subgroups.extend(p4c.parse_group_members(spec, "Subgroups"))
+    return specs
 
 
-def get_users_in_protections() -> set[str]:
-    """Get all users who are directly referenced in the protections table."""
-    result = P4.run("protect", "-o")
-    users_with_protections = set()
+def parse_protections(spec_text: str) -> tuple[set[str], set[str]]:
+    """
+    Names of the users and of the groups that the protections table grants
+    something to, as written there (wildcards included).
 
-    for line in result.stdout.split("\n"):
-        # Match lines like: write user mario_rossi * //depot/...
-        parts = line.strip().split()
-        if len(parts) >= 4 and parts[1] == "user":
-            users_with_protections.add(parts[2])
+    Lines look like: write user mario_rossi * //depot/...
+    An exclusionary line (path starting with '-', also inside quotes) takes
+    access away, so it grants nothing. A line that does not read as
+    'mode user|group name host path' raises P4Error: guessing could make users
+    who do have access look orphaned.
+    """
+    users, groups = set(), set()
+    in_table = False
+    for line in spec_text.split("\n"):
+        if line.startswith("Protections:"):
+            in_table = True
+            continue
+        if not in_table:
+            continue
+        if not line.startswith("\t"):
+            if line.strip():
+                break  # next field of the spec
+            continue
+        entry = line.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        parts = entry.split()
+        if len(parts) < 5 or parts[1] not in ("user", "group") or '"' in "".join(parts[:4]):
+            raise p4c.P4Error(f"unexpected line in 'p4 protect -o': {entry!r}")
+        if parts[4].lstrip('"').startswith("-"):
+            continue
+        (users if parts[1] == "user" else groups).add(parts[2])
+    if not in_table or not (users or groups):
+        raise p4c.P4Error("'p4 protect -o' returned no protections that grant access")
+    return users, groups
 
-    return users_with_protections
+
+def get_protections() -> tuple[set[str], set[str]]:
+    return parse_protections(read("protect", "-o"))
 
 
-def get_groups_in_protections() -> set[str]:
-    """Get all groups referenced in the protections table."""
-    result = P4.run("protect", "-o")
-    groups = set()
+def name_matches(pattern: str, name: str) -> bool:
+    """
+    Whether a name in the protections table covers this name. '*' and '...'
+    are Perforce wildcards (any '%%n' is treated the same way): matching too
+    much only keeps an account. Case-insensitive for the same reason.
+    """
+    regex = re.sub(r"\\\*|\\\.\\\.\\\.|%%\d", ".*", re.escape(pattern))
+    return re.fullmatch(regex, name, re.IGNORECASE) is not None
 
-    for line in result.stdout.split("\n"):
-        parts = line.strip().split()
-        if len(parts) >= 4 and parts[1] == "group":
-            groups.add(parts[2])
 
-    return groups
+def find_orphans(all_users: list[str], group_specs: dict, protected_users: set[str],
+                 protected_groups: set[str], keep: set[str]) -> list[str]:
+    """
+    Users that no protection line covers, neither directly nor through a
+    protected group or, recursively, one of its Subgroups:.
+    """
+    members = set()
+    todo = [g for g in group_specs if any(name_matches(p, g) for p in protected_groups)]
+    seen = set()
+    while todo:
+        group = todo.pop()
+        if group in seen:
+            continue  # subgroups can form a cycle
+        seen.add(group)
+        users, subgroups = group_specs.get(group, ([], []))
+        members.update(u.lower() for u in users)
+        todo.extend(s.lower() for s in subgroups)
+
+    orphaned = []
+    for user in all_users:
+        if user.lower() in keep or user.lower() in members:
+            continue
+        if any(name_matches(p, user) for p in protected_users):
+            continue
+        orphaned.append(user)
+    return orphaned
 
 
 def main():
@@ -97,8 +171,12 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 A user is considered to have "no depot access" if:
-  - They are NOT a member of any group that has protections
-  - They are NOT directly referenced in the protections table
+  - They are NOT a member of any group that has protections, directly or
+    through its Subgroups:
+  - They are NOT covered by a user line of the protections table, wildcards
+    included ('write user * * //...' covers everyone)
+Exclusionary lines (path starting with '-') grant nothing. Names are compared
+case-insensitively. If any of these reads fails, nothing is listed or deleted.
 
 The account you connect with is always protected. Any other account that must
 never be removed — service accounts, other admins — has to be listed in --keep:
@@ -140,43 +218,28 @@ Examples:
     if args.dry_run:
         print("*** DRY RUN — no changes will be made ***\n")
 
-    # Gather data
-    print("Fetching all users...")
-    all_users = get_all_users()
-    print(f"  Total users: {len(all_users)}")
+    # Gather data. Every read has to succeed before anything is listed.
+    try:
+        print("Fetching all users...")
+        all_users = get_all_users()
+        print(f"  Total users: {len(all_users)}")
 
-    print("Fetching group memberships...")
-    users_in_groups = get_users_in_groups()
-    print(f"  Users in groups: {len(users_in_groups)}")
+        print("Fetching group memberships...")
+        group_specs = get_group_specs()
+        users_in_groups = {u.lower() for users, _ in group_specs.values() for u in users}
+        print(f"  Users in groups: {len(users_in_groups)}")
 
-    print("Fetching protections table...")
-    users_in_protections = get_users_in_protections()
-    groups_in_protections = get_groups_in_protections()
-    print(f"  Users with direct protections: {len(users_in_protections)}")
-    print(f"  Groups with protections: {len(groups_in_protections)}")
+        print("Fetching protections table...")
+        users_in_protections, groups_in_protections = get_protections()
+        print(f"  User names with direct protections: {len(users_in_protections)}")
+        print(f"  Group names with protections: {len(groups_in_protections)}")
+    except p4c.P4Error as e:
+        print(f"\nERROR: {e}")
+        print("Prune aborted: nothing was listed or deleted.")
+        sys.exit(1)
 
-    # Find users in groups that actually have protections
-    users_with_effective_access = set()
-
-    # Users directly in protections table
-    users_with_effective_access.update(users_in_protections)
-
-    # Users in groups that have protections
-    for group_name in get_all_groups():
-        if group_name in groups_in_protections:
-            # This group has depot access — all its members have access
-            spec = P4.run("group", "-o", group_name)
-            users_with_effective_access.update(p4c.parse_group_members(spec.stdout))
-
-    print(f"\n  Users with effective depot access: {len(users_with_effective_access)}")
-
-    # Find orphaned users
-    orphaned = []
-    for user in all_users:
-        if user.lower() in keep:
-            continue
-        if user not in users_with_effective_access:
-            orphaned.append(user)
+    orphaned = find_orphans(all_users, group_specs, users_in_protections,
+                            groups_in_protections, keep)
 
     if not orphaned:
         print("\nNo orphaned users found. All users have depot access.")
