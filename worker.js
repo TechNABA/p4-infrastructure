@@ -106,17 +106,26 @@ const RE_USERNAME = /^(?!\d+$)(?!.*\.\.\.)[A-Za-z0-9_][A-Za-z0-9._-]{1,63}$/;
 const RE_EMAIL = /^[^@\s]+@[^@\s.]+\.[^@\s]+$/;
 const RE_TEAM = /^(?!\d+$)(?!.*\.\.\.)[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
+// Un surrogato UTF-16 senza l'altra metà non si codifica in UTF-8: gli script
+// admin non riuscirebbero a scrivere il campo nello spec dell'utente Perforce.
+const RE_LONE_SURROGATE = /\p{Cs}/u;
+
 function clean(value, maxLen) {
-  // Via i caratteri di controllo: finirebbero nel CSV di export.
+  // Via i caratteri di controllo: finirebbero nel CSV di export. Il taglio non
+  // lascia a metà una coppia di surrogati (un'emoji alla fine di un nome lungo).
   return String(value ?? "")
     .replace(/[\u0000-\u001F\u007F]/g, "")
     .trim()
-    .slice(0, maxLen);
+    .slice(0, maxLen)
+    .replace(/[\uD800-\uDBFF]$/, "");
 }
 
 /** Normalizza e valida un record. Ritorna {record} oppure {error}. */
 function normalizeUser(raw, { defaultStatus = "pending" } = {}) {
   if (!raw || typeof raw !== "object") return { error: "record non valido" };
+  // Prima di clean(), che toglierebbe in silenzio un surrogato alto finale.
+  if (RE_LONE_SURROGATE.test(String(raw.full_name ?? ""))) return { error: "full_name non valido" };
+  if (RE_LONE_SURROGATE.test(String(raw.email ?? ""))) return { error: "email non valida" };
 
   const username = clean(raw.username, 64);
   const fullName = clean(raw.full_name, 120);

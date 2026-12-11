@@ -412,6 +412,26 @@ async function main() {
       body: { users: [{ username: "MARIO_ROSSI", full_name: "Mario Rossi", email: "m@naba.it", team: "ALPHA" }] },
     }), env);
     check("chiavi case-insensitive: nessun doppione", env.USERS.store.size === 1, `${env.USERS.store.size} chiavi`);
+
+    // Un surrogato isolato non si codifica in UTF-8 e fermava il provisioning.
+    const lungo = "a".repeat(119) + "😀"; // l'emoji occupa le unità 119 e 120: il taglio a 120 la spezza
+    await worker.fetch(req("POST", "/import", {
+      headers: ADMIN,
+      body: { users: [user({ username: "nome_lungo", full_name: lungo })] },
+    }), env);
+    const tagliato = JSON.parse(env.USERS.store.get("user:nome_lungo#alpha").value).full_name;
+    check("taglio di un nome lungo senza mezza emoji",
+      !/\p{Cs}/u.test(tagliato) && tagliato === "a".repeat(119), JSON.stringify(tagliato.slice(-3)));
+
+    let rs = await worker.fetch(req("POST", "/", { body: { users: [user({ username: "surr_nome", full_name: "Mario \ud800" })] } }), env);
+    let bs = await rs.json();
+    check("full_name con surrogato isolato → rifiutato",
+      rs.status === 400 && bs.results?.[0]?.error === "full_name non valido", JSON.stringify(bs));
+
+    rs = await worker.fetch(req("POST", "/", { body: { users: [user({ username: "surr_mail", email: "m\udc00@naba.it" })] } }), env);
+    bs = await rs.json();
+    check("email con surrogato isolato → rifiutata",
+      rs.status === 400 && bs.results?.[0]?.error === "email non valida", JSON.stringify(bs));
   }
 
   // ── 10. Paginazione ──
