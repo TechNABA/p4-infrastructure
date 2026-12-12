@@ -68,10 +68,11 @@ The Worker ships with a test suite covering routing, authentication, validation,
 npm test
 ```
 
-The Worker is deployed with Wrangler, from `wrangler.jsonc`. The admin token is a Worker secret, set separately and never stored in the repository:
+The Worker is deployed with Wrangler, from `wrangler.jsonc`, by the deploy agent on VS-CONTROL (instance `p4`, see `ops/deploy/README.md` in `vs-controlboard`, "Il Worker di p4-infrastructure"). After a signed merge on `main` that touches `worker.js`, `wrangler.jsonc` or `deploy/`, the agent asks for a Face ID approval, then runs `deploy/pubblica-worker.ps1`: the Worker tests first, then `wrangler deploy` with an account-owned token limited to this Worker, kept only on VS-CONTROL. Commits on `main` must be signed with a key the agent trusts; an unsigned merge stops the agent until the next signed one.
+
+The admin token is a Worker secret, set separately and never stored in the repository:
 
 ```
-npx wrangler@4.150.0 deploy
 npx wrangler@4.150.0 secret put ADMIN_TOKEN
 ```
 
