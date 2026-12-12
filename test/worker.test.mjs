@@ -612,6 +612,60 @@ async function main() {
     check("status non JSON → 400", r.status === 400, `status ${r.status}`);
   }
 
+  // ── 15. Metadata oltre 1024 byte e scritture fallite ──
+  // I limiti dei campi contano unità UTF-16: con caratteri da 3 byte il
+  // record nei metadata può superare i 1024 byte di Cloudflare KV.
+  console.log("\n15. Metadata troppo grandi e scritture fallite");
+  {
+    const env = makeEnv();
+    const grande = user({ username: "nome_grande", full_name: "中".repeat(120), email: "中".repeat(180) + "@naba.it" });
+    const byte = new TextEncoder().encode(JSON.stringify(grande)).length;
+    let r = await worker.fetch(req("POST", "/import", { headers: ADMIN, body: { users: [grande] } }), env);
+    let b = await r.json();
+    check("import: record con caratteri da 3 byte oltre 1024 byte → rifiutato",
+      byte > 1024 && b.written === 0 && b.results[0].error === "record troppo grande" && env.USERS.store.size === 0,
+      `${byte} byte, ${JSON.stringify(b)}`);
+
+    r = await worker.fetch(req("POST", "/", { body: { users: [grande] } }), env);
+    b = await r.json();
+    check("POST /: stesso record → 400 e niente nel KV",
+      r.status === 400 && b.results[0].error === "record troppo grande" && env.USERS.store.size === 0, JSON.stringify(b));
+
+    const accettabile = user({ username: "nome_lungo", full_name: "中".repeat(120) });
+    r = await worker.fetch(req("POST", "/", { body: { users: [accettabile] } }), env);
+    check("nome di 120 caratteri da 3 byte con email normale → accettato", r.status === 200, `status ${r.status}`);
+
+    // Un KV che rifiuta la scrittura di una chiave: il lotto va avanti.
+    class KVRotto extends MockKV {
+      async put(key, value, options) {
+        if (key.startsWith("user:rotto#")) throw new Error(`KV PUT failed: ${key}`);
+        return super.put(key, value, options);
+      }
+    }
+    const envRotto = { ...makeEnv(), USERS: new KVRotto() };
+    r = await worker.fetch(req("POST", "/import", {
+      headers: ADMIN,
+      body: { users: [user({ username: "primo" }), user({ username: "rotto" }), user({ username: "ultimo" })] },
+    }), envRotto);
+    b = await r.json();
+    check("import: scrittura fallita → quel record rifiutato, gli altri scritti",
+      r.status === 200 && b.written === 2 && b.results[1].ok === false && b.results[1].error === "scrittura nel KV fallita"
+        && envRotto.USERS.store.has("user:primo#alpha") && envRotto.USERS.store.has("user:ultimo#alpha"),
+      JSON.stringify(b));
+
+    // PATCH /status: il record "rotto" c'è già, ma la riscrittura fallisce.
+    await MockKV.prototype.put.call(envRotto.USERS, "user:rotto#alpha", JSON.stringify(user({ username: "rotto" })), { metadata: user({ username: "rotto" }) });
+    r = await worker.fetch(req("PATCH", "/status", {
+      headers: ADMIN,
+      body: { updates: [{ username: "primo", status: "created" }, { username: "rotto", status: "created" }, { username: "ultimo", status: "created" }] },
+    }), envRotto);
+    b = await r.json();
+    check("patch: scrittura fallita → quell'utente segnalato, gli altri aggiornati",
+      r.status === 200 && b.updated === 2 && b.results[1].ok === false && b.results[1].error === "scrittura nel KV fallita"
+        && JSON.parse(envRotto.USERS.store.get("user:ultimo#alpha").value).status === "created",
+      JSON.stringify(b));
+  }
+
   console.log(`\n${"=".repeat(52)}`);
   console.log(`RISULTATO: ${pass} ok, ${fail} falliti`);
   if (fail) {

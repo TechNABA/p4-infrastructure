@@ -32,6 +32,8 @@ const FIELDS = [
 const VALID_STATUS = new Set([
   "pending", "created", "existing", "removed", "duplicate", "error",
 ]);
+const LONGEST_STATUS = [...VALID_STATUS].reduce((a, b) => (b.length > a.length ? b : a));
+const MAX_METADATA_BYTES = 1024;
 
 // Il form manda chi compila più al massimo 24 compagni di gruppo.
 const MAX_BATCH_PUBLIC = 25;
@@ -147,18 +149,28 @@ function normalizeUser(raw, { defaultStatus = "pending" } = {}) {
     timestamp = new Date().toISOString();
   }
 
-  return {
-    record: {
-      timestamp,
-      username,
-      full_name: fullName,
-      email,
-      team,
-      tesista: tesista === "yes" ? "yes" : tesista === "no" ? "no" : "",
-      anno_corso: ["1", "2", "3"].includes(annoCorso) ? annoCorso : "",
-      status,
-    },
+  const record = {
+    timestamp,
+    username,
+    full_name: fullName,
+    email,
+    team,
+    tesista: tesista === "yes" ? "yes" : tesista === "no" ? "no" : "",
+    anno_corso: ["1", "2", "3"].includes(annoCorso) ? annoCorso : "",
+    status,
   };
+
+  // Il record intero va anche nei metadata della chiave, che Cloudflare KV
+  // limita a 1024 byte (pagina "Limits" di KV, 2026-10-30). La pagina non dice
+  // come si contano: si misura per eccesso il JSON in UTF-8, con lo status più
+  // lungo e un timestamp di almeno 24 caratteri come quello che POST / mette
+  // al posto del suo, così né POST / né un PATCH /status lo portano oltre.
+  const worstCase = { ...record, status: LONGEST_STATUS, timestamp: timestamp.padEnd(24) };
+  if (new TextEncoder().encode(JSON.stringify(worstCase)).length > MAX_METADATA_BYTES) {
+    return { error: "record troppo grande" };
+  }
+
+  return { record };
 }
 
 // ── Accesso al KV ─────────────────────────────────────────────
@@ -343,6 +355,7 @@ async function handleImport(request, env) {
   const results = [];
   let written = 0;
   let skipped = 0;
+  let failedWrites = 0;
 
   for (const raw of batch.items) {
     const { record, error } = normalizeUser(raw, { defaultStatus });
@@ -360,12 +373,21 @@ async function handleImport(request, env) {
       }
     }
 
-    await putUser(env, record);
+    // Una scrittura fallita non ferma il lotto: il record torna rifiutato e gli
+    // script lo mostrano all'operatore. Nel log solo il conteggio: il
+    // messaggio dell'errore potrebbe contenere la chiave, cioè lo username.
+    try {
+      await putUser(env, record);
+    } catch {
+      failedWrites++;
+      results.push({ username: record.username, ok: false, error: "scrittura nel KV fallita" });
+      continue;
+    }
     written++;
     results.push({ username: record.username, ok: true, status: record.status });
   }
 
-  console.log(`import: ${written} written, ${skipped} skipped`);
+  console.log(`import: ${written} written, ${skipped} skipped, ${failedWrites} failed`);
   return json({ success: true, written, skipped, results });
 }
 
@@ -425,16 +447,25 @@ async function handleStatus(request, env) {
       continue;
     }
 
+    // Come in /import: una scrittura fallita segnala l'utente e il lotto va avanti.
     let touched = 0;
+    let writeFailed = false;
     for (const key of keys) {
       const record = await env.USERS.get(key, { type: "json" });
       if (!record) continue;
       record.status = status;
-      await env.USERS.put(key, JSON.stringify(record), { metadata: record });
-      touched++;
+      try {
+        await env.USERS.put(key, JSON.stringify(record), { metadata: record });
+        touched++;
+      } catch {
+        writeFailed = true;
+      }
     }
 
-    if (touched === 0) {
+    if (writeFailed) {
+      updated += touched;
+      results.push({ username, ok: false, updated: touched, error: "scrittura nel KV fallita" });
+    } else if (touched === 0) {
       results.push({ username, ok: false, error: "utente non trovato" });
     } else {
       updated += touched;
