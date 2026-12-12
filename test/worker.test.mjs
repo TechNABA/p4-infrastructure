@@ -110,22 +110,42 @@ async function main() {
   console.log("\n3. POST / registrazione");
   {
     const env = makeEnv();
+    const salvato = (e, key) => JSON.parse(e.USERS.store.get(key).value);
     let r = await worker.fetch(req("POST", "/", { body: { users: [user()] } }), env);
     let b = await r.json();
-    check("registrazione valida", r.status === 200 && b.success && b.stored === 1, JSON.stringify(b));
-    check("status iniziale pending", b.results[0].status === "pending");
+    const nuovo = JSON.stringify(b);
+    check("registrazione valida", r.status === 200 && b.success && env.USERS.store.size === 1, nuovo);
+    check("status iniziale pending", salvato(env, "user:mario_rossi#alpha").status === "pending");
+    const primo = salvato(env, "user:mario_rossi#alpha");
 
     // stesso utente stesso team
     r = await worker.fetch(req("POST", "/", { body: { users: [user()] } }), env);
     b = await r.json();
-    check("stesso utente+team → already_exists", b.results[0].status === "already_exists", JSON.stringify(b));
+    check("stesso utente+team → risposta uguale a un record nuovo",
+      r.status === 200 && JSON.stringify(b) === nuovo, JSON.stringify(b));
     check("non crea un secondo record", env.USERS.store.size === 1);
+    check("non sovrascrive il record originale",
+      JSON.stringify(salvato(env, "user:mario_rossi#alpha")) === JSON.stringify(primo));
 
     // stesso username, team diverso
     r = await worker.fetch(req("POST", "/", { body: { users: [user({ team: "Beta" })] } }), env);
     b = await r.json();
-    check("stesso username, team diverso → duplicate", b.results[0].status === "duplicate", JSON.stringify(b));
+    check("stesso username, team diverso → risposta uguale a un record nuovo",
+      r.status === 200 && JSON.stringify(b) === nuovo, JSON.stringify(b));
     check("crea comunque il record", env.USERS.store.size === 2);
+    check("il record nel KV è flaggato duplicate", salvato(env, "user:mario_rossi#beta").status === "duplicate");
+
+    // Il codice HTTP non dipende da cosa c'è nel KV: [esistente, non valido]
+    // e [nuovo, non valido] danno la stessa risposta.
+    const misto = { users: [user(), user({ username: "anna_rossi", email: "non-una-email" })] };
+    const vuoto = makeEnv();
+    const rNuovo = await worker.fetch(req("POST", "/", { body: misto }), vuoto);
+    const rEsistente = await worker.fetch(req("POST", "/", { body: misto }), env);
+    const bNuovo = JSON.stringify(await rNuovo.json());
+    const bEsistente = JSON.stringify(await rEsistente.json());
+    check("esistente + non valido → stessa risposta di nuovo + non valido",
+      rNuovo.status === 200 && rEsistente.status === 200 && bNuovo === bEsistente,
+      `${rNuovo.status} ${bNuovo} / ${rEsistente.status} ${bEsistente}`);
 
     // status e timestamp scelti da chi scrive
     const env2 = makeEnv();
@@ -134,7 +154,7 @@ async function main() {
     }), env2);
     b = await r.json();
     const saved = JSON.parse([...env2.USERS.store.values()][0].value);
-    check("il form non sceglie lo status", b.results[0].status === "pending" && saved.status === "pending", JSON.stringify(saved));
+    check("il form non sceglie lo status", saved.status === "pending", JSON.stringify(saved));
     check("il form non sceglie il timestamp", saved.timestamp !== "2020-01-01T00:00:00.000Z", saved.timestamp);
 
     // record non valido
@@ -304,7 +324,31 @@ async function main() {
     check("chiave del limite per IP", calls[0] === "register:203.0.113.7", calls[0]);
 
     r = await worker.fetch(req("GET", "/export", { headers: { ...ip, ...ADMIN } }), envDeny);
-    check("admin oltre il limite → 429 anche col token giusto", r.status === 429);
+    check("admin oltre il limite → 200 col token giusto", r.status === 200, `status ${r.status}`);
+    r = await worker.fetch(req("GET", "/export", { headers: { ...ip, "X-Admin-Token": "sbagliato" } }), envDeny);
+    check("admin oltre il limite → 429 col token errato", r.status === 429, `status ${r.status}`);
+
+    // Da una NAT condivisa: i tentativi falliti esauriscono il limite, ma
+    // l'operatore col token giusto passa e non consuma il limite.
+    const contatore = (max) => {
+      const usati = new Map();
+      return { usati, limit: async ({ key }) => {
+        usati.set(key, (usati.get(key) || 0) + 1);
+        return { success: usati.get(key) <= max };
+      } };
+    };
+    const adminLimiter = contatore(3);
+    const envNat = { ...makeEnv(), ADMIN_LIMITER: adminLimiter };
+    const stati = [];
+    for (let i = 0; i < 4; i++) {
+      r = await worker.fetch(req("GET", "/export", { headers: { ...ip, "X-Admin-Token": "sbagliato" } }), envNat);
+      stati.push(r.status);
+    }
+    check("tentativi falliti oltre il limite → 429", JSON.stringify(stati) === "[401,401,401,429]", JSON.stringify(stati));
+    r = await worker.fetch(req("GET", "/export", { headers: { ...ip, ...ADMIN } }), envNat);
+    check("token giusto dalla stessa IP a limite esaurito → 200", r.status === 200, `status ${r.status}`);
+    check("il token giusto non consuma il limite", adminLimiter.usati.get("admin:203.0.113.7") === 4,
+      String(adminLimiter.usati.get("admin:203.0.113.7")));
 
     const envOk = { ...makeEnv(), REGISTER_LIMITER: limiter(true), ADMIN_LIMITER: limiter(true) };
     r = await worker.fetch(req("POST", "/", { headers: ip, body: { users: [user()] } }), envOk);
@@ -493,7 +537,7 @@ async function main() {
 
     let r = await worker.fetch(req("POST", "/", { body: { users: [user({ username: "_wang" })] } }), env);
     let b = await r.json();
-    check("POST _wang → accettato", r.status === 200 && b.success && b.stored === 1, JSON.stringify(b));
+    check("POST _wang → accettato", r.status === 200 && b.success && env.USERS.store.size === 1, JSON.stringify(b));
 
     r = await worker.fetch(req("PATCH", "/status", { headers: ADMIN, body: { updates: [{ username: "_wang", status: "created" }] } }), env);
     b = await r.json();
@@ -566,6 +610,60 @@ async function main() {
 
     r = await worker.fetch(new Request(BASE + "/status", { method: "PATCH", headers: ADMIN, body: "{non json" }), env);
     check("status non JSON → 400", r.status === 400, `status ${r.status}`);
+  }
+
+  // ── 15. Metadata oltre 1024 byte e scritture fallite ──
+  // I limiti dei campi contano unità UTF-16: con caratteri da 3 byte il
+  // record nei metadata può superare i 1024 byte di Cloudflare KV.
+  console.log("\n15. Metadata troppo grandi e scritture fallite");
+  {
+    const env = makeEnv();
+    const grande = user({ username: "nome_grande", full_name: "中".repeat(120), email: "中".repeat(180) + "@naba.it" });
+    const byte = new TextEncoder().encode(JSON.stringify(grande)).length;
+    let r = await worker.fetch(req("POST", "/import", { headers: ADMIN, body: { users: [grande] } }), env);
+    let b = await r.json();
+    check("import: record con caratteri da 3 byte oltre 1024 byte → rifiutato",
+      byte > 1024 && b.written === 0 && b.results[0].error === "record troppo grande" && env.USERS.store.size === 0,
+      `${byte} byte, ${JSON.stringify(b)}`);
+
+    r = await worker.fetch(req("POST", "/", { body: { users: [grande] } }), env);
+    b = await r.json();
+    check("POST /: stesso record → 400 e niente nel KV",
+      r.status === 400 && b.results[0].error === "record troppo grande" && env.USERS.store.size === 0, JSON.stringify(b));
+
+    const accettabile = user({ username: "nome_lungo", full_name: "中".repeat(120) });
+    r = await worker.fetch(req("POST", "/", { body: { users: [accettabile] } }), env);
+    check("nome di 120 caratteri da 3 byte con email normale → accettato", r.status === 200, `status ${r.status}`);
+
+    // Un KV che rifiuta la scrittura di una chiave: il lotto va avanti.
+    class KVRotto extends MockKV {
+      async put(key, value, options) {
+        if (key.startsWith("user:rotto#")) throw new Error(`KV PUT failed: ${key}`);
+        return super.put(key, value, options);
+      }
+    }
+    const envRotto = { ...makeEnv(), USERS: new KVRotto() };
+    r = await worker.fetch(req("POST", "/import", {
+      headers: ADMIN,
+      body: { users: [user({ username: "primo" }), user({ username: "rotto" }), user({ username: "ultimo" })] },
+    }), envRotto);
+    b = await r.json();
+    check("import: scrittura fallita → quel record rifiutato, gli altri scritti",
+      r.status === 200 && b.written === 2 && b.results[1].ok === false && b.results[1].error === "scrittura nel KV fallita"
+        && envRotto.USERS.store.has("user:primo#alpha") && envRotto.USERS.store.has("user:ultimo#alpha"),
+      JSON.stringify(b));
+
+    // PATCH /status: il record "rotto" c'è già, ma la riscrittura fallisce.
+    await MockKV.prototype.put.call(envRotto.USERS, "user:rotto#alpha", JSON.stringify(user({ username: "rotto" })), { metadata: user({ username: "rotto" }) });
+    r = await worker.fetch(req("PATCH", "/status", {
+      headers: ADMIN,
+      body: { updates: [{ username: "primo", status: "created" }, { username: "rotto", status: "created" }, { username: "ultimo", status: "created" }] },
+    }), envRotto);
+    b = await r.json();
+    check("patch: scrittura fallita → quell'utente segnalato, gli altri aggiornati",
+      r.status === 200 && b.updated === 2 && b.results[1].ok === false && b.results[1].error === "scrittura nel KV fallita"
+        && JSON.parse(envRotto.USERS.store.get("user:ultimo#alpha").value).status === "created",
+      JSON.stringify(b));
   }
 
   console.log(`\n${"=".repeat(52)}`);

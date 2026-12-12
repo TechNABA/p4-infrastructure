@@ -1306,9 +1306,9 @@ class TestProvisionMain(unittest.TestCase):
         perforce_provision.P4 = None
 
     def run_provision(self, server, rows, argv=(), stored_names=None, create_fails=False,
-                      answer="s", existing_accounts=()):
+                      answer="s", existing_accounts=(), batch_answer="s"):
         store = perforce_provision.naba_store
-        patch_status = mock.MagicMock(return_value={"updated": len(rows), "failed": []})
+        patch_status = self.patch_status = mock.MagicMock(return_value={"updated": len(rows), "failed": []})
         # create_user restituisce il nome che l'account ha sul server e se
         # l'ha creato lui (False per gli account in existing_accounts).
         self.create_user = mock.MagicMock(
@@ -1326,7 +1326,12 @@ class TestProvisionMain(unittest.TestCase):
             enter(mock.patch.object(p4c, "ask_p4_connection", return_value=server))
             enter(mock.patch.object(p4c, "connect", return_value=completed()))
             enter(mock.patch.object(perforce_provision, "ask_initial_password", return_value=None))
-            self.input = enter(mock.patch("builtins.input", return_value=answer))
+            # La conferma del giro ha un suo mock: self.input conta solo le
+            # domande per utente, come prima che ci fosse.
+            self.batch_input = mock.MagicMock(return_value=batch_answer)
+            self.input = mock.MagicMock(return_value=answer)
+            enter(mock.patch("builtins.input", side_effect=lambda prompt="": (
+                self.batch_input if prompt.startswith("Procedere con") else self.input)(prompt)))
             enter(mock.patch.object(perforce_provision, "create_user", self.create_user))
             enter(mock.patch.object(perforce_provision, "add_user_to_group", self.add_user_to_group))
             perforce_provision.main()
@@ -1535,6 +1540,35 @@ class TestProvisionMain(unittest.TestCase):
         self.assertNotIn("Beta", server.depots)  # il suo team non viene preparato
         self.assertEqual(veleno["status"], "pending")
         self.assertIn("[saltato] 'mario_rossi'", self.out.getvalue())
+
+    def test_conferma_del_giro_negata_non_scrive_niente(self):
+        # Il form è anonimo: prima di scrivere l'operatore vede quanti record
+        # e quanti team arrivano al server. Invio vuoto vale no.
+        server = FakeServer()
+        rows = [pending_row("mario_rossi", "Alfa"), pending_row("anna_bianchi", "Beta")]
+        statuses = self.run_provision(server, rows, batch_answer="")
+        self.batch_input.assert_called_once()
+        self.assertIn("2 record in 2 team", self.batch_input.call_args.args[0])
+        self.assertEqual(server.writes(), [])
+        self.create_user.assert_not_called()
+        self.add_user_to_group.assert_not_called()
+        self.patch_status.assert_not_called()
+        self.assertEqual(statuses, [])
+
+    def test_conferma_del_giro_si_procede(self):
+        server = FakeServer()
+        rows = [pending_row("mario_rossi", "Alfa"), pending_row("anna_bianchi", "Alfa")]
+        statuses = self.run_provision(server, rows, batch_answer="s")
+        self.batch_input.assert_called_once()
+        self.assertIn("2 record in 1 team", self.batch_input.call_args.args[0])
+        self.assertEqual(statuses, ["created", "created"])
+        self.patch_status.assert_called_once()
+
+    def test_conferma_del_giro_non_chiesta_in_dry_run(self):
+        self.run_provision(FakeServer(), [pending_row("mario_rossi", "Alfa")], argv=["--dry-run"],
+                           batch_answer="")
+        self.batch_input.assert_not_called()
+        self.assertEqual(self.create_user.call_count, 1)
 
     def test_dry_run_con_varianti_di_maiuscole_mostra_un_solo_team(self):
         server = FakeServer()

@@ -78,7 +78,7 @@ function check(label, cond, detail = "") {
   else { fail++; failures.push(label); console.log(`  FAIL ${label}${detail ? " — " + detail : ""}`); }
 }
 
-const allStored = { success: true, stored: 1, results: [{ username: "x", ok: true, status: "pending" }] };
+const allStored = { success: true, results: [{ username: "x", ok: true }] };
 
 async function main() {
   // ── 1. Username inviato ──
@@ -103,9 +103,9 @@ async function main() {
   console.log("\n2. Membri rifiutati");
   {
     const body = {
-      success: true, stored: 1,
+      success: true,
       results: [
-        { username: "mario_rossi", ok: true, status: "pending" },
+        { username: "mario_rossi", ok: true },
         { username: "anna_ivanova", ok: false, error: "email non valida" },
       ],
     };
@@ -120,26 +120,25 @@ async function main() {
     check("il bottone torna attivo", form.byId.submitBtn.disabled === false);
   }
   {
-    // Reinvio: il primo è già registrato, il membro è di nuovo rifiutato.
-    // Il worker risponde 400 perché non ha salvato niente.
+    // Nessuno accettato: il worker risponde 400, con un risultato per utente.
     const body = {
       success: false, error: "email non valida",
       results: [
-        { username: "mario_rossi", ok: true, status: "already_exists" },
+        { username: "mario_rossi", ok: false, error: "email non valida" },
         { username: "anna_ivanova", ok: false, error: "email non valida" },
       ],
     };
     const form = loadForm({ status: 400, body, members: [["Anna", "Ivanova", "anna@studenti.naba.it"]] });
     await submit(form, { nome: "Mario", cognome: "Rossi", group: true });
     const text = form.byId.statusText.textContent;
-    check("reinvio con 400 → nomina ancora il membro rifiutato",
+    check("400 senza nessun accettato → nomina i rifiutati",
       text.includes("Anna Ivanova (email non valida)"), text);
   }
   {
     const body = {
-      success: true, stored: 1,
+      success: true,
       results: [
-        { username: "mario_rossi", ok: true, status: "pending" },
+        { username: "mario_rossi", ok: true },
         { username: "", ok: false, error: "username non valido" },
       ],
     };
