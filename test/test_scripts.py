@@ -1571,6 +1571,55 @@ except ImportError:
 
 
 @unittest.skipUnless(openpyxl, "serve openpyxl")
+class TestCsvFormule(unittest.TestCase):
+    ROW = {"timestamp": "2026-01-01T00:00:00Z", "username": "u",
+           "full_name": "=1+1", "email": "x;=2+2;y@b.it", "team": "T",
+           "tesista": "no", "anno_corso": "", "status": "pending"}
+
+    def read_csv(self, path):
+        import csv
+        with open(path, newline="", encoding="utf-8") as f:
+            return list(csv.DictReader(f))
+
+    def test_csv_safe(self):
+        import naba_store
+        self.assertEqual(
+            naba_store.csv_safe({"a": "=1", "b": "+1", "c": "-1", "d": "@x", "e": "\t1",
+                                 "f": "Rossi", "g": "a;b", "h": 'a;"=1', "i": "a; -1", "j": 3}),
+            {"a": "'=1", "b": "'+1", "c": "'-1", "d": "'@x", "e": "'\t1",
+             "f": "Rossi", "g": "a;b", "h": 'a;\'"=1', "i": "a;' -1", "j": 3})
+
+    def test_kv_status_csv(self):
+        import tempfile
+        import kv_status
+        import naba_store
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "u.csv"
+            with mock.patch.object(naba_store, "get_admin_token", return_value="t"), \
+                    mock.patch.object(naba_store, "fetch_users", return_value=[dict(self.ROW)]), \
+                    mock.patch.object(sys, "argv", ["kv_status.py", "--csv", str(path)]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                kv_status.main()
+            row = self.read_csv(path)[0]
+        self.assertEqual((row["full_name"], row["email"]), ("'=1+1", "x;'=2+2;y@b.it"))
+
+    def test_export_p4_users_csv(self):
+        import tempfile
+        users = [{"username": "u", "full_name": "=1+1", "email": "x;=2+2;y@b.it"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "u.csv"
+            with mock.patch.object(p4c, "ask_p4_connection", return_value=p4c.P4Client("p", "admin")), \
+                    mock.patch.object(p4c, "connect",
+                                      return_value=subprocess.CompletedProcess([], 0, "", "")), \
+                    mock.patch.object(export_p4_users, "get_all_users", return_value=users), \
+                    mock.patch.object(export_p4_users, "get_user_groups", return_value={"u": ["T"]}), \
+                    mock.patch.object(sys, "argv", ["export_p4_users.py", "--csv", str(path), "--dry-run"]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                export_p4_users.main()
+            row = self.read_csv(path)[0]
+        self.assertEqual((row["full_name"], row["email"]), ("'=1+1", "x;'=2+2;y@b.it"))
+
+
 class TestXlsxFormule(unittest.TestCase):
     def test_nome_che_inizia_con_uguale_resta_testo(self):
         import tempfile

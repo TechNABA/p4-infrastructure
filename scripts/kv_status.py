@@ -78,7 +78,7 @@ def main():
         with open(args.csv, "w", newline="", encoding="utf-8", errors="backslashreplace") as f:
             writer = csv.DictWriter(f, fieldnames=FIELDS)
             writer.writeheader()
-            writer.writerows(users)
+            writer.writerows(naba_store.csv_safe(u) for u in users)
         print(f"\nCSV scritto: {args.csv} — contiene dati personali, non committarlo.")
 
     if args.xlsx:

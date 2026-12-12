@@ -277,6 +277,16 @@ async function main() {
     const formulaLine = csv3.split("\n").find((l) => l.includes("formula_utente"));
     check("csv neutralizza i valori che iniziano con =",
       formulaLine.includes(`"'=HYPERLINK(`), formulaLine);
+
+    // con il separatore ";" ogni ";" apre una cella
+    await worker.fetch(req("POST", "/import", {
+      headers: ADMIN,
+      body: { users: [user({ username: "formula_pv", full_name: 'x;=1+1;y; "@SUM(A1)', team: "Echo" })] },
+    }), env);
+    r = await worker.fetch(req("GET", "/export?format=csv", { headers: ADMIN }), env);
+    const pvLine = (await r.text()).split("\n").find((l) => l.includes("formula_pv"));
+    check("csv neutralizza le formule dopo un punto e virgola",
+      pvLine.includes(`x;'=1+1;y;' ""@SUM(A1)`), pvLine);
   }
 
   // ── Limite di frequenza ──
