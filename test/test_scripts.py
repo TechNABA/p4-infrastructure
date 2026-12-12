@@ -1278,21 +1278,21 @@ class TestCreateUser(unittest.TestCase):
         perforce_provision.P4 = FakeP4([completed(stdout=users_line("Mario_Rossi"))])
         with mock.patch("sys.stdout", new_callable=io.StringIO):
             name = perforce_provision.create_user("mario_rossi", "Mario Rossi", "m@x.it", "segreta")
-        self.assertEqual(name, "Mario_Rossi")
+        self.assertEqual(name, ("Mario_Rossi", False))  # trovato, non creato
         self.assertEqual([c[0] for c in perforce_provision.P4.calls], [("users", "mario_rossi")])
 
     def test_utente_nuovo_restituisce_il_suo_nome(self):
         perforce_provision.P4 = FakeP4([completed(stderr="mario_rossi - no such user(s).\n")])
         with mock.patch("sys.stdout", new_callable=io.StringIO):
             name = perforce_provision.create_user("mario_rossi", "Mario Rossi", "m@x.it")
-        self.assertEqual(name, "mario_rossi")
+        self.assertEqual(name, ("mario_rossi", True))
         self.assertIn(("user", "-f", "-i"), [c[0] for c in perforce_provision.P4.calls])
 
     def test_p4_users_fallito_non_crea_niente(self):
         perforce_provision.P4 = FakeP4([completed(returncode=1, stderr="timeout")])
         with mock.patch("sys.stdout", new_callable=io.StringIO):
             name = perforce_provision.create_user("mario_rossi", "Mario Rossi", "m@x.it")
-        self.assertIsNone(name)
+        self.assertEqual(name, (None, False))
         self.assertEqual(len(perforce_provision.P4.calls), 1)
 
 
@@ -1306,13 +1306,14 @@ class TestProvisionMain(unittest.TestCase):
         perforce_provision.P4 = None
 
     def run_provision(self, server, rows, argv=(), stored_names=None, create_fails=False,
-                      answer="s"):
+                      answer="s", existing_accounts=()):
         store = perforce_provision.naba_store
         patch_status = mock.MagicMock(return_value={"updated": len(rows), "failed": []})
-        # create_user restituisce il nome che l'account ha sul server.
+        # create_user restituisce il nome che l'account ha sul server e se
+        # l'ha creato lui (False per gli account in existing_accounts).
         self.create_user = mock.MagicMock(
-            side_effect=lambda username, *args: None if create_fails
-            else (stored_names or {}).get(username, username))
+            side_effect=lambda username, *args: (None, False) if create_fails
+            else ((stored_names or {}).get(username, username), username not in existing_accounts))
         self.add_user_to_group = mock.MagicMock(return_value=True)
         with contextlib.ExitStack() as stack:
             enter = stack.enter_context
@@ -1392,9 +1393,84 @@ class TestProvisionMain(unittest.TestCase):
         self.add_user_to_group.assert_called_once()
 
     def test_team_creato_in_questo_giro_non_chiede_conferma(self):
-        self.run_provision(FakeServer(), [pending_row("mario_rossi", "Alfa"),
-                                          pending_row("anna_bianchi", "Alfa")])
+        statuses = self.run_provision(FakeServer(), [pending_row("mario_rossi", "Alfa"),
+                                                     pending_row("anna_bianchi", "Alfa")])
         self.input.assert_not_called()
+        self.assertEqual(statuses, ["created", "created"])
+
+    def test_team_con_solo_il_depot_chiede_conferma(self):
+        # Gruppo sparito con l'ultimo membro, depot e protezione rimasti: chi
+        # ricrea il gruppo otterrebbe la scrittura sui file del vecchio team.
+        server = FakeServer(depots=["Alfa"], protections=PROTECT_SPEC + team_line("Alfa"))
+        statuses = self.run_provision(server, [pending_row("intruso", "alfa")], answer="")
+        self.assertEqual(statuses, [])
+        self.input.assert_called_once()
+        self.create_user.assert_not_called()
+        self.add_user_to_group.assert_not_called()
+
+    def test_elenco_gruppi_non_leggibile_chiede_conferma(self):
+        # Le letture di `p4 groups`: 1ª canonical_team, 2ª la verifica "c'era
+        # già" in main(), 3ª create_group. Fallisce la 2ª: nel dubbio il team
+        # vale come esistente. Senza depot è proprio il None a decidere.
+        class GruppiNonLeggibiliUnaVolta(FakeServer):
+            letture = 0
+
+            def run(self, *args, stdin_text=None):
+                if args == ("groups",):
+                    self.letture += 1
+                    if self.letture == 2:
+                        self.calls.append((args, stdin_text))
+                        return completed(returncode=1, stderr="timeout")
+                return super().run(*args, stdin_text=stdin_text)
+
+        for depots in (["Alfa"], []):
+            with self.subTest(depots=depots):
+                server = GruppiNonLeggibiliUnaVolta(groups=["Alfa"], depots=depots,
+                                                    protections=PROTECT_SPEC + team_line("Alfa"))
+                statuses = self.run_provision(server, [pending_row("intruso", "Alfa")], answer="")
+                self.assertEqual(server.letture, 3)
+                self.assertEqual(statuses, [])
+                self.input.assert_called_once()
+                self.add_user_to_group.assert_not_called()
+
+    def test_account_esistente_in_team_nuovo_senza_conferma_resta_pending(self):
+        # Un account di servizio o fatto a mano non ha record nel KV: chi si
+        # registra col suo nome non deve farlo entrare in un team da solo.
+        statuses = self.run_provision(FakeServer(), [pending_row("svc_build", "Alfa")], answer="",
+                                      existing_accounts={"svc_build"})
+        self.input.assert_called_once()
+        self.assertIn("NON è stato creato", self.input.call_args.args[0])
+        self.add_user_to_group.assert_not_called()
+        self.assertEqual(statuses, [])
+
+    def test_account_esistente_in_team_nuovo_con_conferma_entra(self):
+        statuses = self.run_provision(FakeServer(), [pending_row("svc_build", "Alfa")], answer="s",
+                                      existing_accounts={"svc_build"})
+        self.input.assert_called_once()
+        self.add_user_to_group.assert_called_once()
+        self.assertEqual(statuses, ["created"])
+
+    def test_team_esistente_e_account_esistente_due_domande(self):
+        # Due fatti diversi da confermare: il team altrui e l'account che non
+        # è stato creato da questo giro. La seconda arriva solo dopo la prima.
+        server = FakeServer(groups=["Alfa"], depots=["Alfa"],
+                            protections=PROTECT_SPEC + team_line("Alfa"))
+        statuses = self.run_provision(server, [pending_row("svc_build", "Alfa")], answer="s",
+                                      existing_accounts={"svc_build"})
+        self.assertEqual(self.input.call_count, 2)
+        self.assertEqual(statuses, ["created"])
+
+    def test_account_dell_operatore_saltato_senza_domande(self):
+        # FakeP4 si connette come "admin": vale anche con altre maiuscole.
+        server = FakeServer()
+        rows = [pending_row("admin", "Alfa"), pending_row("ADMIN", "Beta")]
+        statuses = self.run_provision(server, rows, existing_accounts={"admin", "ADMIN"})
+        self.assertEqual(statuses, [])
+        self.input.assert_not_called()
+        self.create_user.assert_not_called()
+        self.add_user_to_group.assert_not_called()
+        self.assertEqual(server.writes(), [])
+        self.assertEqual([r["status"] for r in rows], ["pending", "pending"])
 
     def test_dry_run_su_team_esistente_non_chiede_input(self):
         server = FakeServer(groups=["Alfa"], depots=["Alfa"],
