@@ -39,7 +39,7 @@ The form is a static page. A Cloudflare Worker is the only backend: it validates
 
 **No personal data in this repository.** Registration data lives in the key-value store, never in version control and never in build logs. This repository holds the form, the Worker, and the tooling — no student records, in the current tree or in its history. The admin scripts log usernames only; names and email addresses are omitted.
 
-**No credentials at rest.** Every secret — server password, admin token — is entered interactively at runtime or held as a platform secret. Nothing is written to disk, embedded in code, or committed.
+**No credentials at rest.** Every secret — server password, admin token — is entered interactively at runtime or held as a platform secret. Nothing is written to disk or embedded in the current tree. Early versions of the form page embedded GitHub access tokens: they remain in the repository history and are no longer valid (checked in December 2026).
 
 **Least privilege by construction.** Each team's permission entry grants access to that team's storage area only.
 
