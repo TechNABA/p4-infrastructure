@@ -324,7 +324,31 @@ async function main() {
     check("chiave del limite per IP", calls[0] === "register:203.0.113.7", calls[0]);
 
     r = await worker.fetch(req("GET", "/export", { headers: { ...ip, ...ADMIN } }), envDeny);
-    check("admin oltre il limite → 429 anche col token giusto", r.status === 429);
+    check("admin oltre il limite → 200 col token giusto", r.status === 200, `status ${r.status}`);
+    r = await worker.fetch(req("GET", "/export", { headers: { ...ip, "X-Admin-Token": "sbagliato" } }), envDeny);
+    check("admin oltre il limite → 429 col token errato", r.status === 429, `status ${r.status}`);
+
+    // Da una NAT condivisa: i tentativi falliti esauriscono il limite, ma
+    // l'operatore col token giusto passa e non consuma il limite.
+    const contatore = (max) => {
+      const usati = new Map();
+      return { usati, limit: async ({ key }) => {
+        usati.set(key, (usati.get(key) || 0) + 1);
+        return { success: usati.get(key) <= max };
+      } };
+    };
+    const adminLimiter = contatore(3);
+    const envNat = { ...makeEnv(), ADMIN_LIMITER: adminLimiter };
+    const stati = [];
+    for (let i = 0; i < 4; i++) {
+      r = await worker.fetch(req("GET", "/export", { headers: { ...ip, "X-Admin-Token": "sbagliato" } }), envNat);
+      stati.push(r.status);
+    }
+    check("tentativi falliti oltre il limite → 429", JSON.stringify(stati) === "[401,401,401,429]", JSON.stringify(stati));
+    r = await worker.fetch(req("GET", "/export", { headers: { ...ip, ...ADMIN } }), envNat);
+    check("token giusto dalla stessa IP a limite esaurito → 200", r.status === 200, `status ${r.status}`);
+    check("il token giusto non consuma il limite", adminLimiter.usati.get("admin:203.0.113.7") === 4,
+      String(adminLimiter.usati.get("admin:203.0.113.7")));
 
     const envOk = { ...makeEnv(), REGISTER_LIMITER: limiter(true), ADMIN_LIMITER: limiter(true) };
     r = await worker.fetch(req("POST", "/", { headers: ip, body: { users: [user()] } }), envOk);

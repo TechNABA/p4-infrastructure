@@ -501,8 +501,8 @@ async function handlePurge(request, env) {
 
 // ── Limite di frequenza ───────────────────────────────────────
 // I binding REGISTER_LIMITER e ADMIN_LIMITER stanno in wrangler.jsonc. Il
-// conteggio è per sede Cloudflare e approssimato: frena abusi e tentativi sul
-// token, non è un limite esatto. Senza binding (test) non si limita niente.
+// conteggio è per sede Cloudflare e approssimato: frena gli abusi, non è un
+// limite esatto. Senza binding (test) non si limita niente.
 async function limited(binding, scope, request) {
   if (!binding) return false;
   const ip = request.headers.get("CF-Connecting-IP") || "unknown";
@@ -562,10 +562,14 @@ export default {
 
       const handler = adminRoutes[`${method} ${path}`];
       if (handler) {
-        if (await limited(env.ADMIN_LIMITER, "admin", request)) {
-          return json({ success: false, error: "troppe richieste" }, 429);
-        }
+        // Il limite conta solo i tentativi senza token valido: dietro una NAT
+        // condivisa (le classi) richieste anonime non devono bloccare
+        // l'operatore. Un token giusto passa anche a limite esaurito, quindi
+        // contro la forza bruta conta la lunghezza del token, non il limite.
         if (!isAdmin(request, env)) {
+          if (await limited(env.ADMIN_LIMITER, "admin", request)) {
+            return json({ success: false, error: "troppe richieste" }, 429);
+          }
           console.log(`auth: rifiutato ${method} ${path}`);
           return json({ success: false, error: "non autorizzato" }, 401);
         }
