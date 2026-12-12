@@ -443,6 +443,21 @@ def confirm_existing_account(p4_name: str, team: str, dry_run: bool = False) -> 
     return answer.strip().lower() in ("s", "si", "sì", "y", "yes")
 
 
+def confirm_provisioning(pending: list[dict], dry_run: bool = False) -> bool:
+    """
+    Chiede conferma una volta, prima di ogni scrittura, mostrando quanti
+    record e quanti team arrivano al server: il form è anonimo e chiunque
+    può riempire il KV di record pending. In dry-run avvisa soltanto.
+    """
+    teams = {r.get("team", "").strip() for r in pending}
+    if dry_run:
+        print(f"[dry-run] Chiederebbe conferma per {len(pending)} record in {len(teams)} team")
+        return True
+    answer = input(f"Procedere con {len(pending)} record in {len(teams)} team "
+                   f"(nomi come scritti nel KV)? [s/N] ")
+    return answer.strip().lower() in ("s", "si", "sì", "y", "yes")
+
+
 def export_xlsx(rows: list[dict], path: Path) -> None:
     """Scrive l'XLSX in locale. Il file contiene dati personali."""
     try:
@@ -555,6 +570,10 @@ Esempi:
         return
 
     print(f"\n{len(pending)} utente/i da processare:\n")
+
+    if not confirm_provisioning(pending, args.dry_run):
+        print("Annullato: nessuna modifica su Perforce né sul Worker.")
+        return
 
     # Le varianti di maiuscole scritte dagli studenti finiscono sullo stesso
     # nome anche in dry-run e quando il gruppo non esiste ancora: canonical_team
