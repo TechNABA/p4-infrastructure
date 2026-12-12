@@ -19,6 +19,7 @@ L'URL del Worker si può sovrascrivere con NABA_WORKER_URL.
 import getpass
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -37,6 +38,18 @@ FIELDS = [
 ]
 
 VALID_STATUS = {"pending", "created", "existing", "removed", "duplicate", "error"}
+
+# Come csvEscape del Worker: Excel esegue come formula una cella che inizia con
+# = + - @ (o tab/CR), e con il separatore ";" (Excel in italiano) ogni ";" apre
+# una cella. L'apostrofo davanti la lascia testo.
+_CSV_FORMULA = re.compile(r'(^|;)(?=[\s"]*[=+\-@]|[\t\r])')
+
+
+def csv_safe(row: dict) -> dict:
+    """La riga pronta per un CSV: nessun valore diventa una formula."""
+    return {k: _CSV_FORMULA.sub(r"\1'", v) if isinstance(v, str) else v
+            for k, v in row.items()}
+
 
 USER_AGENT = "NABA-Perforce-Admin/1.0"
 TIMEOUT = 30

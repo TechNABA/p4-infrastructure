@@ -212,7 +212,7 @@ def main():
         with open(args.csv, "w", newline="", encoding="utf-8", errors="backslashreplace") as f:
             writer = csv.DictWriter(f, fieldnames=FIELDS)
             writer.writeheader()
-            writer.writerows(rows)
+            writer.writerows(naba_store.csv_safe(r) for r in rows)
         print(f"CSV locale scritto: {args.csv}")
         print("Contiene dati personali: non committarlo.\n")
 

@@ -219,8 +219,9 @@ async function keysForUsername(env, username) {
 function csvEscape(value) {
   let s = String(value ?? "");
   // Excel esegue come formula una cella che inizia con = + - @ (o tab/CR):
-  // i campi arrivano dal form pubblico.
-  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  // i campi arrivano dal form pubblico. Con il separatore di elenco ";" (Excel
+  // in italiano) anche ogni ";" apre una cella, e le virgolette non la chiudono.
+  s = s.replace(/(^|;)(?=[\s"]*[=+\-@]|[\t\r])/g, "$1'");
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
