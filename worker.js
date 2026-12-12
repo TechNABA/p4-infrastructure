@@ -299,7 +299,9 @@ async function handleRegister(request, env) {
     const existingSameTeam = await env.USERS.get(key);
     if (existingSameTeam) {
       // Già registrato per questo team: non sovrascrivere il record originale.
-      results.push({ username: record.username, ok: true, status: "already_exists" });
+      // La risposta è uguale a quella di un record nuovo: il form è anonimo e
+      // non deve far sapere a chiunque chi è già registrato.
+      results.push({ username: record.username, ok: true });
       continue;
     }
 
@@ -310,11 +312,13 @@ async function handleRegister(request, env) {
 
     await putUser(env, record);
     stored++;
-    results.push({ username: record.username, ok: true, status: record.status });
+    results.push({ username: record.username, ok: true });
   }
 
+  // 400 solo se nessun record è stato accettato: dipende dalla validazione,
+  // non da cosa c'è già nel KV.
   const failed = results.filter((r) => !r.ok);
-  if (stored === 0 && failed.length > 0) {
+  if (failed.length === results.length) {
     return json(
       { success: false, error: failed[0].error, results },
       400,
@@ -323,7 +327,7 @@ async function handleRegister(request, env) {
   }
 
   console.log(`register: ${stored} stored, ${failed.length} rejected`);
-  return json({ success: true, stored, results }, 200, corsHeaders(request));
+  return json({ success: true, results }, 200, corsHeaders(request));
 }
 
 // ── Handler: POST /import (admin) ─────────────────────────────

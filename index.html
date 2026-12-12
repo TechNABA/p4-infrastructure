@@ -820,7 +820,7 @@
       const result = await response.json();
 
       // Chi è stato rifiutato va nominato, sia con success (almeno uno
-      // registrato) sia con 400 (nessuno nuovo, per esempio a un reinvio).
+      // accettato) sia con 400 (nessuno accettato).
       // Il worker restituisce un risultato per utente, nello stesso ordine.
       const rejected = (result.results || [])
         .map((r, i) => ({ ...r, name: allUsers[i].full_name }))

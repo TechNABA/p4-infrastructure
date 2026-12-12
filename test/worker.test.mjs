@@ -110,22 +110,42 @@ async function main() {
   console.log("\n3. POST / registrazione");
   {
     const env = makeEnv();
+    const salvato = (e, key) => JSON.parse(e.USERS.store.get(key).value);
     let r = await worker.fetch(req("POST", "/", { body: { users: [user()] } }), env);
     let b = await r.json();
-    check("registrazione valida", r.status === 200 && b.success && b.stored === 1, JSON.stringify(b));
-    check("status iniziale pending", b.results[0].status === "pending");
+    const nuovo = JSON.stringify(b);
+    check("registrazione valida", r.status === 200 && b.success && env.USERS.store.size === 1, nuovo);
+    check("status iniziale pending", salvato(env, "user:mario_rossi#alpha").status === "pending");
+    const primo = salvato(env, "user:mario_rossi#alpha");
 
     // stesso utente stesso team
     r = await worker.fetch(req("POST", "/", { body: { users: [user()] } }), env);
     b = await r.json();
-    check("stesso utente+team → already_exists", b.results[0].status === "already_exists", JSON.stringify(b));
+    check("stesso utente+team → risposta uguale a un record nuovo",
+      r.status === 200 && JSON.stringify(b) === nuovo, JSON.stringify(b));
     check("non crea un secondo record", env.USERS.store.size === 1);
+    check("non sovrascrive il record originale",
+      JSON.stringify(salvato(env, "user:mario_rossi#alpha")) === JSON.stringify(primo));
 
     // stesso username, team diverso
     r = await worker.fetch(req("POST", "/", { body: { users: [user({ team: "Beta" })] } }), env);
     b = await r.json();
-    check("stesso username, team diverso → duplicate", b.results[0].status === "duplicate", JSON.stringify(b));
+    check("stesso username, team diverso → risposta uguale a un record nuovo",
+      r.status === 200 && JSON.stringify(b) === nuovo, JSON.stringify(b));
     check("crea comunque il record", env.USERS.store.size === 2);
+    check("il record nel KV è flaggato duplicate", salvato(env, "user:mario_rossi#beta").status === "duplicate");
+
+    // Il codice HTTP non dipende da cosa c'è nel KV: [esistente, non valido]
+    // e [nuovo, non valido] danno la stessa risposta.
+    const misto = { users: [user(), user({ username: "anna_rossi", email: "non-una-email" })] };
+    const vuoto = makeEnv();
+    const rNuovo = await worker.fetch(req("POST", "/", { body: misto }), vuoto);
+    const rEsistente = await worker.fetch(req("POST", "/", { body: misto }), env);
+    const bNuovo = JSON.stringify(await rNuovo.json());
+    const bEsistente = JSON.stringify(await rEsistente.json());
+    check("esistente + non valido → stessa risposta di nuovo + non valido",
+      rNuovo.status === 200 && rEsistente.status === 200 && bNuovo === bEsistente,
+      `${rNuovo.status} ${bNuovo} / ${rEsistente.status} ${bEsistente}`);
 
     // status e timestamp scelti da chi scrive
     const env2 = makeEnv();
@@ -134,7 +154,7 @@ async function main() {
     }), env2);
     b = await r.json();
     const saved = JSON.parse([...env2.USERS.store.values()][0].value);
-    check("il form non sceglie lo status", b.results[0].status === "pending" && saved.status === "pending", JSON.stringify(saved));
+    check("il form non sceglie lo status", saved.status === "pending", JSON.stringify(saved));
     check("il form non sceglie il timestamp", saved.timestamp !== "2020-01-01T00:00:00.000Z", saved.timestamp);
 
     // record non valido
@@ -493,7 +513,7 @@ async function main() {
 
     let r = await worker.fetch(req("POST", "/", { body: { users: [user({ username: "_wang" })] } }), env);
     let b = await r.json();
-    check("POST _wang → accettato", r.status === 200 && b.success && b.stored === 1, JSON.stringify(b));
+    check("POST _wang → accettato", r.status === 200 && b.success && env.USERS.store.size === 1, JSON.stringify(b));
 
     r = await worker.fetch(req("PATCH", "/status", { headers: ADMIN, body: { updates: [{ username: "_wang", status: "created" }] } }), env);
     b = await r.json();
