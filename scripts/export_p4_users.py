@@ -52,6 +52,20 @@ EXCLUDE_USERS = set()
 # ══════════════════════════════════════════════════════════════
 
 
+def _testo(s: str) -> str:
+    """Un campo letto da p4 senza surrogati. P4Client.run decodifica con
+    utf-8/surrogateescape, quindi i byte non UTF-8 (cp1252 di P4Admin su
+    Windows) arrivano come surrogati, che il Worker rifiuta: si rileggono
+    come cp1252, e un byte che cp1252 non ha diventa '�'."""
+    if not any("\udc80" <= c <= "\udcff" for c in s):
+        return s
+    raw = s.encode("utf-8", "surrogateescape")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", "replace")
+
+
 def get_all_users() -> list[dict]:
     """Legge tutti gli utenti con p4 users e il loro spec completo."""
     result = P4.run("users")
@@ -78,9 +92,9 @@ def get_all_users() -> list[dict]:
 
         for spec_line in spec_result.stdout.split("\n"):
             if spec_line.startswith("FullName:"):
-                user_data["full_name"] = spec_line.split("\t", 1)[-1].strip()
+                user_data["full_name"] = _testo(spec_line.split("\t", 1)[-1].strip())
             elif spec_line.startswith("Email:"):
-                user_data["email"] = spec_line.split("\t", 1)[-1].strip()
+                user_data["email"] = _testo(spec_line.split("\t", 1)[-1].strip())
 
         users.append(user_data)
 

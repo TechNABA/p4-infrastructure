@@ -983,6 +983,34 @@ class TestPruneRiconosceLAccessoNonLetterale(unittest.TestCase):
         self.assertEqual(deleted, ["orfano"])
 
 
+# ── get_all_users(): nomi non UTF-8 (cp1252 da P4Admin) tornano testo ──
+class TestExportPUsersTestoNonUtf8(unittest.TestCase):
+    def tearDown(self):
+        export_p4_users.P4 = None
+
+    def leggi(self, spec):
+        export_p4_users.P4 = FakeP4([
+            completed(stdout="niccolo <n@x> (N) accessed 2026/01/01\n"),
+            completed(stdout=spec),
+        ])
+        return export_p4_users.get_all_users()[0]
+
+    def test_cp1252_diventa_testo_senza_surrogati(self):
+        # P4Client.run decodifica con utf-8/surrogateescape: la 'ò' cp1252
+        # (0xF2) arriva come '\udcf2', che il Worker rifiuta.
+        u = self.leggi("FullName:\tNiccol\udcf2 Bianch\udce8\nEmail:\tn\udce8@x\n")
+        self.assertEqual(u["full_name"], "Niccolò Bianchè")
+        self.assertEqual(u["email"], "nè@x")
+
+    def test_utf8_valido_resta_com_e(self):
+        u = self.leggi("FullName:\tNiccolò Bianchi\nEmail:\tn@x\n")
+        self.assertEqual(u["full_name"], "Niccolò Bianchi")
+
+    def test_byte_che_cp1252_non_ha_non_lascia_surrogati(self):
+        u = self.leggi("FullName:\tA\udc81B\nEmail:\tn@x\n")
+        self.assertFalse(any("\ud800" <= c <= "\udfff" for c in u["full_name"]))
+
+
 # ── get_all_users() esclude account admin/servizio (contratto 3c) ──
 class TestExportPUsersEscludeAccount(unittest.TestCase):
     def tearDown(self):
