@@ -18,12 +18,14 @@ import os
 import subprocess
 import sys
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import export_p4_users
+import naba_store
 import p4_common as p4c
 import perforce_cleanup
 import perforce_prune
@@ -601,10 +603,58 @@ class TestSelectTeamWorkspaces(unittest.TestCase):
         self.assertEqual(unreadable, ["ws6"])
 
 
+# ── Errori passeggeri del Worker ────────────────────────────────
+def http_error(code, body=b"<html>errore</html>"):
+    return urllib.error.HTTPError("https://worker.test", code, "errore", {}, io.BytesIO(body))
+
+
+class TestRetry(unittest.TestCase):
+    def richiesta(self, esiti, metodo="PATCH"):
+        """(risultato o StoreError, tentativi, attese) con le risposte preparate di urlopen."""
+        risposte = [e if isinstance(e, Exception) else
+                    mock.MagicMock(**{"__enter__.return_value.read.return_value": e}) for e in esiti]
+        with mock.patch.object(naba_store.urllib.request, "urlopen", side_effect=risposte) as urlopen, \
+             mock.patch.object(naba_store.time, "sleep") as sleep:
+            try:
+                esito = naba_store._request(metodo, "/status", "token", body={"updates": []})
+            except naba_store.StoreError as e:
+                esito = e
+        return esito, urlopen.call_count, [c.args[0] for c in sleep.call_args_list]
+
+    def test_un_errore_passeggero_si_riprova(self):
+        for errore in (http_error(429), http_error(502), http_error(503), http_error(504),
+                       urllib.error.URLError("rete assente"), TimeoutError("timed out"),
+                       ConnectionResetError("connessione chiusa")):
+            with self.subTest(errore=repr(errore)):
+                self.assertEqual(self.richiesta([errore, b'{"success": true}']), ({"success": True}, 2, [1]))
+
+    def test_dopo_tre_tentativi_e_un_errore(self):
+        esito, tentativi, attese = self.richiesta([http_error(503)] * 3)
+        self.assertIsInstance(esito, naba_store.StoreError)
+        self.assertIn("503", str(esito))
+        self.assertEqual((tentativi, attese), (3, [1, 2]))
+        esito, tentativi, _ = self.richiesta([TimeoutError("timed out")] * 3)
+        self.assertIsInstance(esito, naba_store.StoreError)
+        self.assertIn("non raggiungibile", str(esito))
+        self.assertEqual(tentativi, 3)
+
+    def test_un_errore_definitivo_non_si_riprova(self):
+        for code in (400, 401, 404, 500):
+            with self.subTest(code=code):
+                esito, tentativi, attese = self.richiesta([http_error(code)])
+                self.assertIsInstance(esito, naba_store.StoreError)
+                self.assertEqual((tentativi, attese), (1, []))
+
+    def test_una_cancellazione_non_si_riprova_da_sola(self):
+        # Se la prima è riuscita e si è persa la risposta, la seconda darebbe "utente non trovato".
+        esito, tentativi, _ = self.richiesta([http_error(502)], metodo="DELETE")
+        self.assertIsInstance(esito, naba_store.StoreError)
+        self.assertEqual(tentativi, 1)
+
+
 # ── purge() non si autoconferma ─────────────────────────────────
 class TestPurgeConfirm(unittest.TestCase):
     def test_purge_senza_conferma_esplicita_non_parte(self):
-        import naba_store
         with mock.patch.object(naba_store, "_request") as req:
             with self.assertRaises(naba_store.StoreError):
                 naba_store.purge("token", "")
@@ -612,7 +662,6 @@ class TestPurgeConfirm(unittest.TestCase):
 
     def test_purge_parziale_non_passa_per_completa(self):
         # Il Worker si ferma prima del limite di operazioni del KV e lo dice.
-        import naba_store
         risposta = {"success": True, "deleted": 900, "truncated": True}
         with mock.patch.object(naba_store, "_request", return_value=risposta):
             with self.assertRaisesRegex(naba_store.StoreError, "900"):
@@ -1660,7 +1709,6 @@ class TestCsvFormule(unittest.TestCase):
             return list(csv.DictReader(f))
 
     def test_csv_safe(self):
-        import naba_store
         self.assertEqual(
             naba_store.csv_safe({"a": "=1", "b": "+1", "c": "-1", "d": "@x", "e": "\t1",
                                  "f": "Rossi", "g": "a;b", "h": 'a;"=1', "i": "a; -1", "j": 3}),
@@ -1670,7 +1718,6 @@ class TestCsvFormule(unittest.TestCase):
     def test_kv_status_csv(self):
         import tempfile
         import kv_status
-        import naba_store
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "u.csv"
             with mock.patch.object(naba_store, "get_admin_token", return_value="t"), \
