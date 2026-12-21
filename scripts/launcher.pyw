@@ -418,7 +418,8 @@ def launch(argv, token=None, p4=None):
     Qui serve per forza una shell, a differenza dei comandi p4 degli script: valori
     validati da check_p4_name e parole quotate da ps_quote, mai testo libero. Il token e
     l'accesso a Perforce (P4PORT, P4USER, P4PASSWD), se ci sono, passano dall'ambiente della
-    finestra e mai dalla riga di comando."""
+    finestra e mai dalla riga di comando. Finito il comando (anche con Ctrl+C) la finestra
+    resta aperta, ma il token e la password non sono più nel suo ambiente."""
     env = dict(os.environ, PYTHONUTF8="1")
     if token:
         env["NABA_ADMIN_TOKEN"] = token
@@ -428,6 +429,8 @@ def launch(argv, token=None, p4=None):
     riga = ps_line(argv)
     if not PAROLA_SICURA.match(argv[0]):
         riga = "& " + riga  # un percorso con spazi è quotato: senza & PowerShell lo leggerebbe come testo
+    if token or p4:
+        riga = f"try {{ {riga} }} finally {{ Remove-Item Env:NABA_ADMIN_TOKEN, Env:P4PASSWD -ErrorAction SilentlyContinue }}"
     return subprocess.Popen(
         ["powershell.exe", "-NoLogo", "-NoExit", "-Command", riga],
         cwd=CARTELLA, env=env, creationflags=CREATE_NEW_CONSOLE,
