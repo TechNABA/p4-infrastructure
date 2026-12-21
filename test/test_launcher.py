@@ -23,6 +23,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -323,6 +325,93 @@ class P4AccessTest(unittest.TestCase):
         args, kwargs = popen.call_args
         self.assertEqual({k: kwargs["env"][k] for k in p4}, p4)
         self.assertNotIn("s3greta", " ".join(args[0]))
+
+
+class LoginTest(unittest.TestCase):
+    """L'accesso si verifica fuori dal thread della finestra: qui la finestra è finta e il suo orologio lo muove il test."""
+    RISPOSTA = {"token": " tok ", "server": "10.0.0.5", "porta": "1666", "p4user": "admin", "p4pass": "s3greta"}
+    P4 = {"P4PORT": "10.0.0.5:1666", "P4USER": "admin", "P4PASSWD": "s3greta"}
+
+    def setUp(self):
+        self.app = app = launcher.App.__new__(launcher.App)
+        app.root, app.accesso, app.esito = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
+        app.root.grab_current.return_value = None
+        app.token = app.p4 = None
+        app.token_ambiente = app.in_verifica = False
+        app.modulo = mock.MagicMock(side_effect=[self.RISPOSTA, None])
+        self.via = threading.Event()  # finché non scatta, il server non risponde
+        self.addCleanup(self.via.set)
+        for nome, finto in (("verifica_token", mock.MagicMock(side_effect=lambda t: self.via.wait(10))),
+                            ("accesso_p4", mock.MagicMock(return_value=self.P4)),
+                            ("salva_accesso", mock.MagicMock()), ("leggi_accesso", mock.MagicMock(return_value={})),
+                            ("launch", mock.MagicMock()), ("messagebox", mock.MagicMock())):
+            patcher = mock.patch.object(launcher, nome, finto)
+            setattr(self, nome, patcher.start())
+            self.addCleanup(patcher.stop)
+
+    def orologio(self):
+        """Fa scattare l'ultimo after() chiesto dall'app."""
+        self.app.root.after.call_args.args[1]()
+
+    def finisci(self):
+        self.via.set()
+        for _ in range(500):
+            if not self.app.in_verifica:
+                return
+            self.orologio()
+            time.sleep(0.01)
+        self.fail("la verifica non finisce")
+
+    def test_the_window_stays_free_while_the_server_does_not_answer(self):
+        inizio = time.monotonic()
+        self.app.accedi()
+        self.assertLess(time.monotonic() - inizio, 1)  # ritorna subito, anche se il server tace
+        self.orologio()
+        self.assertTrue(self.app.in_verifica)
+        self.assertIsNone(self.app.token)
+        self.assertIn("Verifica in corso", self.app.accesso.config.call_args.kwargs["text"])
+        self.app.accedi()  # un altro clic su Accedi non apre un secondo dialogo
+        self.assertEqual(self.app.modulo.call_count, 1)
+
+        self.finisci()
+        self.assertEqual((self.app.token, self.app.p4), ("tok", self.P4))
+        self.salva_accesso.assert_called_once()
+        self.assertIn("admin@10.0.0.5:1666", self.app.accesso.config.call_args.kwargs["text"])
+
+    def test_no_command_starts_during_the_check(self):
+        # Senza l'accesso un comando p4 andrebbe al server di questa macchina, non a quello appena scritto.
+        self.app.corrente = lambda: next(p for p in launcher.CATALOGO if p.title == "Info sul server")
+        self.app.campi = {}
+        self.app.accedi()
+        self.app.esegui()
+        self.launch.assert_not_called()
+        self.finisci()
+        self.app.esegui()
+        self.launch.assert_called_once_with(["p4", "info"], None, self.P4)
+
+    def test_a_refused_login_is_asked_again_with_the_same_values(self):
+        # Anche un errore imprevisto: senza, la finestra resterebbe in verifica per sempre.
+        for errore in (launcher.LauncherError("token rifiutato"), RuntimeError("imprevisto")):
+            with self.subTest(errore=repr(errore)):
+                self.app.modulo = mock.MagicMock(side_effect=[self.RISPOSTA, None])
+                self.accesso_p4.side_effect = errore
+                self.app.accedi()
+                self.finisci()
+                self.assertEqual(self.messagebox.showwarning.call_args.args[1], str(errore))
+                self.assertIn("s3greta", [campo[3] for campo in self.app.modulo.call_args_list[1].args[1]])
+                self.assertEqual((self.app.token, self.app.p4), (None, None))
+                self.assertIn("Accedi", self.app.accesso.config.call_args.kwargs["text"])
+
+    def test_the_result_waits_for_an_open_dialog(self):
+        self.app.accedi()
+        self.via.set()
+        self.app.root.grab_current.return_value = mock.MagicMock()
+        time.sleep(0.05)
+        self.orologio()
+        self.assertTrue(self.app.in_verifica)
+        self.app.root.grab_current.return_value = None
+        self.finisci()
+        self.assertEqual(self.app.token, "tok")
 
 
 class ConfirmTest(unittest.TestCase):

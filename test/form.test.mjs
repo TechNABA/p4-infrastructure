@@ -28,20 +28,27 @@ function fakeEl(extra = {}) {
   };
 }
 
-/** Carica il form. `members`: [nome, cognome, email] dei membri del gruppo. */
-function loadForm({ status = 200, body, members = [] }) {
+/**
+ * Carica il form. `members`: [nome, cognome, email] dei membri del gruppo.
+ * `text`: risposta che non è JSON. `globals`: API del browser in più.
+ */
+function loadForm({ status = 200, body, text, members = [], globals = {} }) {
   const byId = {};
   const groupButton = fakeEl({ getAttribute: () => "group" });
   // Il quarto valore è il percorso del compagno: '1', '2', '3' o 'tesi'.
   const cards = members.map(([n, c, e, percorso = "1"]) => {
-    const select = fakeEl({ value: percorso });
+    // Ogni campo ha accanto il suo messaggio d'errore.
+    const campo = (value) => fakeEl({ value, nextElementSibling: fakeEl() });
+    const inputs = [campo(n), campo(c), campo(e)];
+    const select = campo(percorso);
     return fakeEl({
-      querySelectorAll: () => [fakeEl({ value: n }), fakeEl({ value: c }), fakeEl({ value: e })],
+      campi: [...inputs, select],
+      querySelectorAll: () => inputs,
       querySelector: (sel) => (sel === "select" ? select : fakeEl()),
     });
   });
   const document = {
-    documentElement: {},
+    documentElement: { lang: "it" },
     getElementById: (id) => (byId[id] ??= fakeEl()),
     querySelectorAll: (sel) =>
       sel === ".member-card" ? cards :
@@ -51,10 +58,11 @@ function loadForm({ status = 200, body, members = [] }) {
   const sent = [];
   const fetch = async (url, opts) => {
     sent.push(JSON.parse(opts.body));
-    return { ok: status < 400, status, json: async () => body };
+    return { ok: status < 400, status, json: async () => (text === undefined ? body : JSON.parse(text)) };
   };
-  vm.runInNewContext(code, { document, window: {}, fetch, console, setTimeout });
-  return { byId, groupButton, sent };
+  const context = { document, window: {}, fetch, console, setTimeout, clearTimeout, ...globals };
+  vm.runInNewContext(code, context);
+  return { byId, groupButton, sent, cards, document, context };
 }
 
 async function submit(form, { nome, cognome, team = "Alfa", group = false, tesista = group, anno = "1" }) {
@@ -240,6 +248,84 @@ async function main() {
     const form = loadForm({ body: allStored });
     await submit(form, { nome: "Mario", cognome: "Rossi", tesista: false, anno: "" });
     check("non tesista senza anno → fermato nel form", form.sent.length === 0);
+  }
+
+  // ── 5. Risposte che non sono del worker ──
+  console.log("\n5. Errori di rete");
+  {
+    const form = loadForm({ status: 502, text: "<html>Bad gateway</html>" });
+    await submit(form, { nome: "Mario", cognome: "Rossi" });
+    const text = form.byId.statusText.textContent;
+    check("502 in HTML → il messaggio dice HTTP 502", text.includes("HTTP 502") && !text.includes("JSON"), text);
+    check("502 in HTML → form compilato e bottone attivo",
+      form.byId.regForm.resetCalls === 0 && form.byId.submitBtn.disabled === false);
+  }
+  {
+    const form = loadForm({ status: 200, text: "<html>portale wifi</html>" });
+    await submit(form, { nome: "Mario", cognome: "Rossi" });
+    check("200 che non è JSON → errore, non successo",
+      form.byId.statusMsg.className === "status-message error", form.byId.statusMsg.className);
+  }
+  {
+    // Un 502 di Cloudflare non ha le intestazioni CORS: il browser lo dà come errore di rete.
+    const form = loadForm({ globals: { fetch: async () => { throw new TypeError("Failed to fetch"); } } });
+    await submit(form, { nome: "Mario", cognome: "Rossi" });
+    const text = form.byId.statusText.textContent;
+    check("errore di rete → messaggio leggibile", text.includes("server non raggiungibile") && !text.includes("fetch"), text);
+  }
+  {
+    // Il server non risponde: il tempo scade (qui subito) e la richiesta si annulla.
+    const attese = [];
+    const form = loadForm({ globals: {
+      AbortController,
+      setTimeout: (fn, ms) => { attese.push(ms); return setTimeout(fn, 0); },
+      fetch: (url, { signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
+    } });
+    await submit(form, { nome: "Mario", cognome: "Rossi" });
+    const text = form.byId.statusText.textContent;
+    check("server muto → dopo 20 secondi un messaggio leggibile",
+      attese.includes(20000) && text.includes("il server non risponde"), `${attese} ${text}`);
+    check("server muto → il bottone torna attivo", form.byId.submitBtn.disabled === false);
+  }
+
+  // ── 6. Errori accanto ai campi dei compagni ──
+  console.log("\n6. Errori dei compagni");
+  {
+    const form = loadForm({ body: allStored, members: [["", "Bianchi", "non-valida", ""], ["Luca", "Verdi", "luca@studenti.naba.it", "3"]] });
+    let scorso = 0;
+    const primo = fakeEl({ scrollIntoView: () => scorso++ });
+    form.byId.regForm.querySelector = (sel) => (sel === ".error-msg.visible" ? primo : null);
+    await submit(form, { nome: "Mario", cognome: "Rossi", group: true, tesista: false });
+    const stato = (card) => card.campi.map((c) =>
+      c.classList.contains("error") && c.nextElementSibling.classList.contains("visible"));
+    check("messaggio solo accanto ai campi sbagliati",
+      JSON.stringify(form.cards.map(stato)) === "[[true,false,true,true],[false,false,false,false]]",
+      JSON.stringify(form.cards.map(stato)));
+    check("la pagina scorre al primo errore", scorso === 1 && form.sent.length === 0, String(scorso));
+  }
+
+  // ── 7. Lingua ──
+  console.log("\n7. Lingua");
+  {
+    const memoria = (iniziale) => {
+      const dati = new Map(iniziale);
+      return { dati, getItem: (k) => dati.get(k) ?? null, setItem: (k, v) => dati.set(k, v) };
+    };
+    const lingua = (globals) => loadForm({ body: allStored, globals }).document.documentElement.lang;
+    check("browser in inglese → inglese", lingua({ navigator: { language: "en-US" }, localStorage: memoria() }) === "en");
+    check("browser in un'altra lingua → italiano", lingua({ navigator: { language: "fr" }, localStorage: memoria() }) === "it");
+    check("la scelta salvata vince sul browser",
+      lingua({ navigator: { language: "en-US" }, localStorage: memoria([["lang", "it"]]) }) === "it");
+    check("valore salvato sconosciuto → ignorato",
+      lingua({ navigator: { language: "it" }, localStorage: memoria([["lang", "constructor"]]) }) === "it");
+    const bloccata = { getItem() { throw new Error("SecurityError"); }, setItem() { throw new Error("SecurityError"); } };
+    check("localStorage bloccato → il form funziona", lingua({ navigator: { language: "en" }, localStorage: bloccata }) === "en");
+
+    const localStorage = memoria();
+    const form = loadForm({ body: allStored, globals: { navigator: { language: "en" }, localStorage } });
+    check("la lingua rilevata non si salva", localStorage.dati.size === 0);
+    form.context.setLang("it");
+    check("la lingua scelta si salva", localStorage.dati.get("lang") === "it");
   }
 
   console.log(`\n${"=".repeat(52)}`);

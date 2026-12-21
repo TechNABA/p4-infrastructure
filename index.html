@@ -13,7 +13,7 @@
     --surface: #1c1c1e;
     --text-primary: #f5f5f7;
     --text-secondary: #a1a1a6;
-    --text-tertiary: #6e6e73;
+    --text-tertiary: #98989d;
     --accent: #0a84ff;
     --accent-hover: #409cff;
     --accent-light: rgba(10, 132, 255, 0.12);
@@ -126,7 +126,7 @@
   .input-group select option { color: var(--text-primary); }
   .input-group select {
     cursor: pointer;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' fill='none' stroke='%236e6e73' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' fill='none' stroke='%2398989d' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
     background-repeat: no-repeat; background-position: right 16px center; padding-right: 40px;
   }
   .error-msg { font-size: 12px; color: var(--error); margin-top: 4px; display: none; align-items: center; gap: 4px; }
@@ -156,6 +156,7 @@
   .toggle-switch input { opacity: 0; width: 0; height: 0; position: absolute; }
   .toggle-track { position: absolute; inset: 0; background: #48484a; border-radius: 31px; cursor: pointer; transition: background var(--transition); }
   .toggle-switch input:checked + .toggle-track { background: var(--success); }
+  .toggle-switch input:focus-visible + .toggle-track { outline: 2px solid var(--accent); outline-offset: 2px; }
   .toggle-knob { position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; background: white; border-radius: 50%; box-shadow: 0 1px 3px rgba(0,0,0,0.3); transition: transform var(--transition); pointer-events: none; }
   .toggle-switch input:checked ~ .toggle-knob { transform: translateX(20px); }
 
@@ -251,11 +252,11 @@
 
 <div class="lang-bar">
   <div class="lang-switcher">
-    <button class="lang-btn active" data-lang="it" onclick="setLang('it')">
+    <button class="lang-btn active" data-lang="it" aria-pressed="true" onclick="setLang('it')">
       <span class="lang-flag"><svg viewBox="0 0 640 480"><rect width="213.3" height="480" fill="#009246"/><rect x="213.3" width="213.4" height="480" fill="#fff"/><rect x="426.7" width="213.3" height="480" fill="#ce2b37"/></svg></span>
       IT
     </button>
-    <button class="lang-btn" data-lang="en" onclick="setLang('en')">
+    <button class="lang-btn" data-lang="en" aria-pressed="false" onclick="setLang('en')">
       <span class="lang-flag"><svg viewBox="0 0 640 480"><path fill="#012169" d="M0 0h640v480H0z"/><path fill="#FFF" d="m75 0 244 181L562 0h78v62L400 241l240 178v61h-80L320 301 81 480H0v-60l239-178L0 64V0z"/><path fill="#C8102E" d="m424 281 216 159v40L369 281zm-184 20 6 35L54 480H0zM640 0v3L391 191l2-44L590 0zM0 0l239 176h-60L0 42z"/><path fill="#FFF" d="M241 0v480h160V0zM0 160v160h640V160z"/><path fill="#C8102E" d="M0 193v96h640v-96zM273 0v480h96V0z"/></svg></span>
       EN
     </button>
@@ -361,8 +362,8 @@
         </div>
       </div>
       <div class="segmented-control" id="mode-segmented">
-        <button type="button" class="seg-btn active" data-value="single" data-i18n="seg_single">Singolo</button>
-        <button type="button" class="seg-btn" data-value="group" data-i18n="seg_group">Di gruppo</button>
+        <button type="button" class="seg-btn active" data-value="single" aria-pressed="true" data-i18n="seg_single">Singolo</button>
+        <button type="button" class="seg-btn" data-value="group" aria-pressed="false" data-i18n="seg_group">Di gruppo</button>
       </div>
 
       <!-- Group members (visible when group) -->
@@ -378,6 +379,9 @@
       <span class="btn-spinner"><span class="spinner"></span></span>
     </button>
 
+    <!-- aria-live sul contenitore: il riquadro parte nascosto, e un'area
+         nascosta non viene annunciata quando compare. -->
+    <div aria-live="polite">
     <div class="status-message" id="statusMsg">
       <svg class="status-icon success-icon" viewBox="0 0 20 20" fill="none">
         <circle cx="10" cy="10" r="9" stroke="currentColor" stroke-width="1.5"/>
@@ -388,6 +392,7 @@
         <path d="M7 7L13 13M13 7L7 13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
       </svg>
       <span id="statusText"></span>
+    </div>
     </div>
 
   </form>
@@ -429,7 +434,10 @@
       msg_partial: 'Registrazione incompleta. Non registrati: {users}. Correggi i dati e reinvia: chi è già registrato non viene duplicato.',
       err_username: 'Nome e cognome vanno scritti in caratteri latini, perché da lì si ricava lo username: {names}',
       err_duplicate: 'Lo stesso username compare più volte: {names}. Ogni persona va inserita una volta sola.',
-      err_member_nome: 'Inserisci il nome', err_member_cognome: 'Inserisci il cognome', err_member_email: 'Email non valida'
+      err_member_nome: 'Inserisci il nome', err_member_cognome: 'Inserisci il cognome', err_member_email: 'Email non valida',
+      err_member_percorso: 'Seleziona l\'anno di corso o la tesi',
+      member_remove: 'Rimuovi membro {n}',
+      err_timeout: 'il server non risponde', err_network: 'server non raggiungibile'
     },
     en: {
       title: 'Perforce server registration',
@@ -462,7 +470,10 @@
       msg_partial: 'Registration incomplete. Not registered: {users}. Fix the details and resubmit: users already registered will not be duplicated.',
       err_username: 'First and last name must be written in Latin characters, because the username is built from them: {names}',
       err_duplicate: 'The same username appears more than once: {names}. Enter each person only once.',
-      err_member_nome: 'Enter the name', err_member_cognome: 'Enter the last name', err_member_email: 'Invalid email'
+      err_member_nome: 'Enter the name', err_member_cognome: 'Enter the last name', err_member_email: 'Invalid email',
+      err_member_percorso: 'Select the year of study or thesis',
+      member_remove: 'Remove member {n}',
+      err_timeout: 'the server is not responding', err_network: 'cannot reach the server'
     }
   };
 
@@ -472,7 +483,21 @@
 
   function t(key) { return translations[currentLang][key] || key; }
 
+  // La lingua scelta l'ultima volta, altrimenti quella del browser.
+  function initialLang() {
+    let saved = null;
+    try { saved = localStorage.getItem('lang'); } catch { /* memoria del browser bloccata */ }
+    if (saved === 'it' || saved === 'en') return saved;
+    return typeof navigator !== 'undefined' && navigator.language?.startsWith('en') ? 'en' : 'it';
+  }
+
+  // Da un clic sui bottoni della lingua: la scelta si ricorda.
   function setLang(lang) {
+    try { localStorage.setItem('lang', lang); } catch { /* memoria del browser bloccata */ }
+    applyLang(lang);
+  }
+
+  function applyLang(lang) {
     currentLang = lang;
     document.documentElement.lang = lang;
     const tr = translations[lang];
@@ -485,7 +510,9 @@
       if (tr[k]) el.placeholder = tr[k];
     });
     document.querySelectorAll('.lang-btn').forEach(btn => {
-      btn.classList.toggle('active', btn.getAttribute('data-lang') === lang);
+      const active = btn.getAttribute('data-lang') === lang;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
     });
     renumberMembers();
   }
@@ -599,7 +626,9 @@
   function setMode(value) {
     mode = value;
     document.querySelectorAll('#mode-segmented .seg-btn').forEach(b => {
-      b.classList.toggle('active', b.getAttribute('data-value') === mode);
+      const active = b.getAttribute('data-value') === mode;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', String(active));
     });
     updateVisibility();
   }
@@ -616,7 +645,7 @@
     const value = ownPercorso();
     if (!value) return;
     document.querySelectorAll('.member-card select').forEach(s => {
-      if (!s.value) s.value = value;
+      if (!s.value) { s.value = value; showMemberError(s, false); }
     });
   }
 
@@ -642,15 +671,18 @@
         <div class="input-group">
           <label for="m${id}-nome" data-i18n="member_nome">${tr.member_nome}</label>
           <input type="text" id="m${id}-nome" data-i18n-ph="member_ph_nome" placeholder="${tr.member_ph_nome}">
+          <div class="error-msg" data-i18n="err_member_nome">${tr.err_member_nome}</div>
         </div>
         <div class="input-group">
           <label for="m${id}-cognome" data-i18n="member_cognome">${tr.member_cognome}</label>
           <input type="text" id="m${id}-cognome" data-i18n-ph="member_ph_cognome" placeholder="${tr.member_ph_cognome}">
+          <div class="error-msg" data-i18n="err_member_cognome">${tr.err_member_cognome}</div>
         </div>
       </div>
       <div class="input-group">
         <label for="m${id}-email" data-i18n="member_email">${tr.member_email}</label>
         <input type="email" id="m${id}-email" data-i18n-ph="member_ph_email" placeholder="${tr.member_ph_email}">
+        <div class="error-msg" data-i18n="err_member_email">${tr.err_member_email}</div>
       </div>
       <div class="input-group">
         <label for="m${id}-percorso" data-i18n="member_percorso">${tr.member_percorso}</label>
@@ -661,6 +693,7 @@
           <option value="3" data-i18n="opt_anno_3">${tr.opt_anno_3}</option>
           <option value="tesi" data-i18n="member_opt_tesi">${tr.member_opt_tesi}</option>
         </select>
+        <div class="error-msg" data-i18n="err_member_percorso">${tr.err_member_percorso}</div>
       </div>
       <div class="preview-bar">
         <div class="preview-pill m-pill-username">
@@ -676,7 +709,7 @@
     // Parte dal percorso di chi compila, se l'ha già scelto: nel caso comune
     // il gruppo è dello stesso anno e basta non toccarlo.
     card.querySelector('select').value = ownPercorso();
-    card.addEventListener('input', () => updateMemberPreview(card));
+    card.addEventListener('input', (e) => { showMemberError(e.target, false); updateMemberPreview(card); });
     card.querySelector('.remove-member-btn').addEventListener('click', () => removeMember(card));
     groupMembers.appendChild(card);
     renumberMembers();
@@ -697,6 +730,7 @@
     const cards = document.querySelectorAll('.member-card');
     cards.forEach((card, i) => {
       card.querySelector('.member-number').textContent = `${t('member_label')} ${i + 1}`;
+      card.querySelector('.remove-member-btn').setAttribute('aria-label', t('member_remove').replace('{n}', i + 1));
     });
     addMemberBtn.classList.toggle('hidden', cards.length >= MAX_MEMBERS);
   }
@@ -712,6 +746,13 @@
     const input = el.previousElementSibling;
     el.classList.toggle('visible', show);
     if (input) input.classList.toggle('error', show);
+  }
+
+  // Nelle schede dei compagni il messaggio è l'elemento subito dopo il campo.
+  function showMemberError(input, show) {
+    input.classList.toggle('error', show);
+    input.nextElementSibling?.classList.toggle('visible', show);
+    return show;
   }
 
   function validateForm() {
@@ -737,11 +778,11 @@
 
     memberCards().forEach(card => {
       const [n, c, e] = card.querySelectorAll('input');
-      if (!n.value.trim()) { n.classList.add('error'); valid = false; } else n.classList.remove('error');
-      if (!c.value.trim()) { c.classList.add('error'); valid = false; } else c.classList.remove('error');
-      if (!RE_EMAIL.test(e.value.trim())) { e.classList.add('error'); valid = false; } else e.classList.remove('error');
       const p = card.querySelector('select');
-      if (!p.value) { p.classList.add('error'); valid = false; } else p.classList.remove('error');
+      if (showMemberError(n, !n.value.trim())) valid = false;
+      if (showMemberError(c, !c.value.trim())) valid = false;
+      if (showMemberError(e, !RE_EMAIL.test(e.value.trim()))) valid = false;
+      if (showMemberError(p, !p.value)) valid = false;
       checkUsername(n, c);
     });
 
@@ -785,7 +826,12 @@
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     statusMsg.className = 'status-message';
-    if (!validateForm()) return;
+    if (!validateForm()) {
+      // Solo verso un errore con il suo messaggio accanto: quelli sugli username
+      // li spiega il riquadro sotto il bottone, che è già in vista.
+      form.querySelector('.error-msg.visible')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      return;
+    }
 
     // Chi compila usa interruttore e anno; ogni compagno il proprio select.
     const team = teamEl.value.trim();
@@ -808,6 +854,10 @@
     submitBtn.disabled = true;
     const tr = translations[currentLang];
 
+    // Reinviare dopo un'attesa scaduta è sicuro: chi è già registrato non si duplica.
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = setTimeout(() => controller?.abort(), 20000);
+
     try {
       const WORKER_URL = 'https://perforce-registration.tech-0a4.workers.dev/';
 
@@ -815,9 +865,12 @@
       const response = await fetch(WORKER_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ users: allUsers })
-      });
-      const result = await response.json();
+        body: JSON.stringify({ users: allUsers }),
+        signal: controller?.signal
+      }).catch(() => { throw new Error(controller?.signal.aborted ? tr.err_timeout : tr.err_network); });
+      // Una risposta che non è JSON non viene dal worker: conta il codice HTTP.
+      let result = {};
+      try { result = await response.json(); } catch { if (controller?.signal.aborted) throw new Error(tr.err_timeout); }
 
       // Chi è stato rifiutato va nominato, sia con success (almeno uno
       // accettato) sia con 400 (nessuno accettato).
@@ -845,14 +898,16 @@
       updatePreview();
     } catch (err) {
       statusMsg.className = 'status-message error';
-      statusText.textContent = tr.msg_error.replace('{err}', err.message);
+      statusText.textContent = tr.msg_error.replace('{err}', () => err.message);
     } finally {
+      clearTimeout(timer);
       submitBtn.classList.remove('loading');
       submitBtn.disabled = false;
     }
   });
 
   updateVisibility();
+  applyLang(initialLang());
 </script>
 
 </body>

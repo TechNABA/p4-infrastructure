@@ -37,6 +37,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import tkinter as tk
 import tkinter.font as tkfont
 from pathlib import Path
@@ -690,6 +691,7 @@ class App:
         self.campi = {k: tk.StringVar() for k in ("user", "team", "keep", "change", "client")}
         self.token = None  # solo in memoria: mai su disco, mai nella riga di comando
         self.p4 = None     # P4PORT, P4USER, P4PASSWD dell'accesso: come il token, solo in memoria
+        self.in_verifica = False  # l'accesso si sta verificando: niente comandi finché non finisce
         self.token_ambiente = bool(os.environ.get("NABA_ADMIN_TOKEN", "").strip())
         self.costruito = momento_costruzione([sys.executable, CARTELLA / RUNNER], COSTRUITO) if IN_ESEGUIBILE else None
         self._font()
@@ -746,7 +748,7 @@ class App:
         tk.Label(testa, text="p4-infrastructure", bg=BG, fg=DIM, font=f["mono"]).pack(side="left")
         self.accesso = tk.Label(testa, bg=BG, font=f["ui"])
         self.accesso.pack(side="left", padx=(px(22), 0))
-        self.accesso.bind("<Button-1>", lambda e: self.esci() if self.token or self.p4 else self.accedi())
+        self.accesso.bind("<Button-1>", self._clic_accesso)
         for chiave, etichetta in reversed(CAMPI):
             self._campo(testa, chiave, 16, DEEP).pack(side="right", padx=(px(6), 0), ipady=px(3))
             tk.Label(testa, text=etichetta, bg=BG, fg=DIM, font=f["ui"]).pack(side="right", padx=(px(14), 0))
@@ -906,7 +908,18 @@ class App:
     def modulo(self, titolo, campi, **opzioni):
         return Modulo(self, titolo, campi, **opzioni).risultato
 
+    def _clic_accesso(self, _event):
+        if self.in_verifica:
+            return
+        if self.token or self.p4:
+            self.esci()
+        else:
+            self.accedi()
+
     def stato_accesso(self):
+        if self.in_verifica:
+            self.accesso.config(text="◌  Verifica in corso...", fg=DIM, cursor="watch")
+            return
         attivi = (["Token admin"] if self.token else ["Token admin dall'ambiente"] if self.token_ambiente else [])
         if self.p4:
             attivi.append(f"{self.p4['P4USER']}@{self.p4['P4PORT']}")
@@ -924,39 +937,57 @@ class App:
     def stato_versione(self):
         self.avviso.config(text="▲  Eseguibile vecchio: ricostruiscilo" if self.scripts_nuovi() else "")
 
-    def accedi(self):
+    def accedi(self, valori=None):
         """Chiede token admin e accesso a Perforce e li verifica: il token sul Worker, il server con p4 login.
         Vuoti o «Salta»: si lavora senza, e gli script li chiedono nella loro finestra."""
-        valori = {"porta": "1666", **leggi_accesso(FILE_ACCESSO)}
-        while True:
-            campi = [] if self.token_ambiente else [
-                ("token", "Token admin del Worker", SUGGERIMENTI["token"], valori.get("token", ""), True)]
-            campi += [("server", "Server Perforce", SUGGERIMENTI["server"], valori.get("server", ""), False),
-                      ("porta", "Porta", SUGGERIMENTI["porta"], valori.get("porta", ""), False),
-                      ("p4user", "Utente Perforce", SUGGERIMENTI["p4user"], valori.get("p4user", ""), False),
-                      ("p4pass", "Password Perforce", SUGGERIMENTI["p4pass"], valori.get("p4pass", ""), True)]
-            risposta = self.modulo("Accesso", campi, nota=NOTA_ACCESSO, ok="Entra", annulla="Salta")
-            if risposta is None:
-                return
-            valori = risposta
-            token = risposta.get("token", "").strip()
-            self.root.config(cursor="watch")
-            self.root.update_idletasks()
+        if self.in_verifica:
+            return
+        valori = valori or {"porta": "1666", **leggi_accesso(FILE_ACCESSO)}
+        campi = [] if self.token_ambiente else [
+            ("token", "Token admin del Worker", SUGGERIMENTI["token"], valori.get("token", ""), True)]
+        campi += [("server", "Server Perforce", SUGGERIMENTI["server"], valori.get("server", ""), False),
+                  ("porta", "Porta", SUGGERIMENTI["porta"], valori.get("porta", ""), False),
+                  ("p4user", "Utente Perforce", SUGGERIMENTI["p4user"], valori.get("p4user", ""), False),
+                  ("p4pass", "Password Perforce", SUGGERIMENTI["p4pass"], valori.get("p4pass", ""), True)]
+        risposta = self.modulo("Accesso", campi, nota=NOTA_ACCESSO, ok="Entra", annulla="Salta")
+        if risposta is None:
+            return
+        self.in_verifica = True
+        self.stato_accesso()
+        esito = {}
+
+        def verifica():
+            # Fuori dal thread della finestra, che altrimenti resta bloccata finché rete e server non rispondono.
             try:
+                token = risposta.get("token", "").strip()
                 if token:
                     verifica_token(token)
                 p4 = accesso_p4(risposta["server"], risposta["porta"], risposta["p4user"], risposta["p4pass"])
-            except LauncherError as e:
-                messagebox.showwarning("Accesso non riuscito", str(e), parent=self.root)
-                continue
-            finally:
-                self.root.config(cursor="")
-            self.token = token or self.token
-            if p4:
-                self.p4 = p4
-                salva_accesso(FILE_ACCESSO, risposta)
-            self.stato_accesso()
+                esito.update(token=token, p4=p4)
+            except Exception as e:  # anche un errore imprevisto: qui non lo vedrebbe nessuno
+                esito["errore"] = e
+
+        filo = threading.Thread(target=verifica, daemon=True)
+        filo.start()
+        self._attendi_accesso(filo, risposta, esito)
+
+    def _attendi_accesso(self, filo, risposta, esito):
+        """Guarda ogni 100 ms se la verifica è finita: Tk si tocca solo dal suo thread. Con un altro dialogo
+        aperto aspetta che si chiuda."""
+        if filo.is_alive() or self.root.grab_current():
+            self.root.after(100, lambda: self._attendi_accesso(filo, risposta, esito))
             return
+        self.in_verifica = False
+        if "errore" in esito:
+            self.stato_accesso()
+            messagebox.showwarning("Accesso non riuscito", str(esito["errore"]), parent=self.root)
+            self.accedi(risposta)
+            return
+        self.token = esito["token"] or self.token
+        if esito["p4"]:
+            self.p4 = esito["p4"]
+            salva_accesso(FILE_ACCESSO, risposta)
+        self.stato_accesso()
 
     def esci(self):
         self.token = self.p4 = None
@@ -976,6 +1007,9 @@ class App:
 
     def esegui(self, _event=None):
         p = self.corrente()
+        if self.in_verifica:
+            self.esito.config(text="Attendi: verifica dell'accesso in corso")
+            return "break"
         if not p or not self.raccogli(p):
             return "break"
         try:

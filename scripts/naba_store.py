@@ -53,6 +53,12 @@ def csv_safe(row: dict) -> dict:
 
 USER_AGENT = "NABA-Perforce-Admin/1.0"
 TIMEOUT = 30
+
+# Un errore passeggero (rete, limiti, Cloudflare) si riprova due volte, dopo
+# questi secondi: senza, basterebbe un attimo di rete assente a fine
+# provisioning per lasciare i record 'pending' con gli account già creati.
+RETRY_CODES = {429, 502, 503, 504}
+RETRY_WAITS = (1, 2)
 # ══════════════════════════════════════════════════════════════
 
 
@@ -78,6 +84,20 @@ def get_admin_token(prompt: str = "Admin token del Worker: ") -> str:
 
 
 # ── HTTP ───────────────────────────────────────────────────────
+def _send(req: urllib.request.Request) -> str:
+    """Il corpo della risposta. Le scritture riprovate danno lo stesso risultato; le
+    cancellazioni no: persa la prima risposta, la seconda direbbe "utente non trovato"."""
+    waits = [] if req.get_method() == "DELETE" else list(RETRY_WAITS)
+    while True:
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+                return resp.read().decode("utf-8")
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            if not waits or getattr(e, "code", 503) not in RETRY_CODES:  # senza codice: errore di rete
+                raise
+        time.sleep(waits.pop(0))
+
+
 def _request(method: str, path: str, token: str, body=None, params: dict = None) -> dict:
     url = worker_url() + path
     if params:
@@ -94,8 +114,7 @@ def _request(method: str, path: str, token: str, body=None, params: dict = None)
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
 
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            raw = resp.read().decode("utf-8")
+        raw = _send(req)
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")
         try:
@@ -114,8 +133,8 @@ def _request(method: str, path: str, token: str, body=None, params: dict = None)
                 "esattamente USERS in Settings → Bindings."
             ) from e
         raise StoreError(f"{method} {path} → HTTP {e.code}: {detail}") from e
-    except urllib.error.URLError as e:
-        raise StoreError(f"Worker non raggiungibile ({worker_url()}): {e.reason}") from e
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        raise StoreError(f"Worker non raggiungibile ({worker_url()}): {getattr(e, 'reason', e)}") from e
 
     try:
         return json.loads(raw)
