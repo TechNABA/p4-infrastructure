@@ -4,7 +4,7 @@ test_launcher.py
 
 Test del lanciatore (scripts/launcher.pyw): il catalogo dei comandi, la
 costruzione della riga PowerShell e il lancio. Nessun test apre una finestra
-né esegue un comando vero.
+né esegue un comando del catalogo.
 
     python -m unittest discover -s test
 
@@ -20,6 +20,7 @@ import importlib.util
 import io
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 import types
@@ -545,6 +546,19 @@ class LaunchTest(unittest.TestCase):
         self.assertEqual(kwargs["env"]["PYTHONUTF8"], "1")
         self.assertTrue(kwargs["creationflags"] & 0x10)  # CREATE_NEW_CONSOLE
         self.assertNotIn("shell", kwargs)
+
+    @unittest.skipUnless(sys.platform == "win32", "serve PowerShell")
+    def test_credentials_leave_the_window_when_the_command_ends(self):
+        # La finestra resta aperta (-NoExit): finito il comando, che le ha lette, token e password non ci sono più.
+        legge = "import os; print(os.environ['NABA_ADMIN_TOKEN'], os.environ['P4PASSWD'])"
+        with mock.patch.object(launcher.subprocess, "Popen") as popen:
+            launcher.launch([sys.executable, "-c", legge], token="t0k3n",
+                            p4={"P4PORT": "10.0.0.5:1666", "P4USER": "admin", "P4PASSWD": "s3greta"})
+        args, kwargs = popen.call_args
+        dopo = "; \"dopo [$env:NABA_ADMIN_TOKEN] [$env:P4PASSWD] [$env:P4USER]\""
+        esito = subprocess.run(["powershell.exe", "-NoLogo", "-NoProfile", "-Command", args[0][-1] + dopo],
+                               env=kwargs["env"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(esito.stdout.split("\n")[:2], ["t0k3n s3greta", "dopo [] [] [admin]"], esito.stderr)
 
 
 if __name__ == "__main__":

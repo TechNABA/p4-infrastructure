@@ -39,6 +39,12 @@ const MAX_METADATA_BYTES = 1024;
 const MAX_BATCH_PUBLIC = 25;
 const MAX_BATCH_ADMIN = 500;
 
+// KV concede 1000 operazioni per richiesta, contate in totale (pagina "Limits"
+// di KV, 2026-10-30): letture dell'elenco più cancellazioni restano sotto.
+const MAX_PURGE_LISTS = 50;
+const MAX_PURGE_DELETES = 900;
+const PURGE_BATCH = 50;
+
 const KEY_PREFIX = "user:";
 
 // ── Chiavi KV ─────────────────────────────────────────────────
@@ -63,6 +69,7 @@ function json(body, status = 200, extraHeaders = {}) {
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
       ...extraHeaders,
     },
   });
@@ -78,17 +85,21 @@ function corsHeaders(request) {
 }
 
 // ── Autenticazione ────────────────────────────────────────────
-// Confronto a tempo costante: evita di far dedurre il token byte per byte.
-function timingSafeEqual(a, b) {
-  const bufA = new TextEncoder().encode(a);
-  const bufB = new TextEncoder().encode(b);
-  if (bufA.length !== bufB.length) return false;
+// Confronto a tempo costante: evita di far dedurre il token byte per byte. Si
+// confrontano gli SHA-256, sempre di 32 byte: così non trapela la lunghezza.
+async function timingSafeEqual(a, b) {
+  const [hashA, hashB] = await Promise.all([a, b].map((s) =>
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))));
+  // Estensione di Cloudflare: in Node (test) non c'è.
+  if (crypto.subtle.timingSafeEqual) return crypto.subtle.timingSafeEqual(hashA, hashB);
+  const bufA = new Uint8Array(hashA);
+  const bufB = new Uint8Array(hashB);
   let diff = 0;
   for (let i = 0; i < bufA.length; i++) diff |= bufA[i] ^ bufB[i];
   return diff === 0;
 }
 
-function isAdmin(request, env) {
+async function isAdmin(request, env) {
   const expected = env.ADMIN_TOKEN;
   if (!expected) return false;
   const provided = request.headers.get("X-Admin-Token") || "";
@@ -411,6 +422,7 @@ async function handleExport(request, env) {
         "Content-Type": "text/csv; charset=utf-8",
         "Content-Disposition": 'attachment; filename="users.csv"',
         "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
       },
     });
   }
@@ -515,19 +527,26 @@ async function handlePurge(request, env) {
     );
   }
 
-  // Si rilegge sempre la prima pagina: un cursore su una lista che si sta
-  // svuotando può saltare chiavi.
-  let deleted = 0;
-
-  for (let round = 0; round < 50; round++) {
-    const page = await env.USERS.list({ prefix: KEY_PREFIX });
-    if (page.keys.length === 0) break;
-    await Promise.all(page.keys.map((k) => env.USERS.delete(k.name)));
-    deleted += page.keys.length;
+  // Prima si leggono le chiavi, poi si cancella: un cursore su una lista che si
+  // sta svuotando può saltarne. Conta list_complete e non la pagina vuota, che
+  // KV può dare anche a metà elenco dopo molte cancellazioni.
+  const names = [];
+  let cursor;
+  let complete = false;
+  for (let i = 0; i < MAX_PURGE_LISTS && !complete && names.length < MAX_PURGE_DELETES; i++) {
+    const page = await env.USERS.list({ prefix: KEY_PREFIX, cursor, limit: MAX_PURGE_DELETES - names.length });
+    for (const key of page.keys) names.push(key.name);
+    complete = page.list_complete;
+    cursor = page.cursor;
   }
 
-  console.log(`purge: ${deleted} records deleted`);
-  return json({ success: true, deleted });
+  for (let i = 0; i < names.length; i += PURGE_BATCH) {
+    await Promise.all(names.slice(i, i + PURGE_BATCH).map((name) => env.USERS.delete(name)));
+  }
+
+  // truncated: restano record, la richiesta va ripetuta.
+  console.log(`purge: ${names.length} records deleted${complete ? "" : ", truncated"}`);
+  return json({ success: true, deleted: names.length, ...(complete ? {} : { truncated: true }) });
 }
 
 // ── Limite di frequenza ───────────────────────────────────────
@@ -597,7 +616,7 @@ export default {
         // condivisa (le classi) richieste anonime non devono bloccare
         // l'operatore. Un token giusto passa anche a limite esaurito, quindi
         // contro la forza bruta conta la lunghezza del token, non il limite.
-        if (!isAdmin(request, env)) {
+        if (!(await isAdmin(request, env))) {
           if (await limited(env.ADMIN_LIMITER, "admin", request)) {
             return json({ success: false, error: "troppe richieste" }, 429);
           }
@@ -609,8 +628,9 @@ export default {
 
       return json({ success: false, error: "endpoint non trovato" }, 404);
     } catch (err) {
-      // Mai il messaggio grezzo al client: potrebbe contenere dati del record.
-      console.log(`error: ${method} ${path} — ${err.message}`);
+      // Mai il messaggio grezzo, né al client né nel log: potrebbe contenere
+      // la chiave del KV, cioè lo username.
+      console.log(`error: ${method} ${path} — ${err?.name || "Error"}`);
       return json({ success: false, error: "errore interno" }, 500);
     }
   },

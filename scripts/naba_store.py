@@ -230,6 +230,8 @@ def purge(token: str, confirm: str) -> int:
     result = _request("DELETE", "/purge", token, params={"confirm": confirm})
     if not result.get("success"):
         raise StoreError(f"purge fallito: {result.get('error', 'errore sconosciuto')}")
+    if result.get("truncated"):
+        raise StoreError(f"purge parziale: {result.get('deleted', 0)} record cancellati, ne restano altri. Va ripetuta.")
     return result.get("deleted", 0)
 
 

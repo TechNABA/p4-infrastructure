@@ -195,6 +195,23 @@ async function main() {
     const noToken = { USERS: new MockKV() };
     r = await worker.fetch(req("GET", "/export", { headers: ADMIN }), noToken);
     check("ADMIN_TOKEN non configurato → 401", r.status === 401);
+
+    // Nel runtime di Cloudflare il confronto lo fa crypto.subtle.timingSafeEqual,
+    // che in Node non c'è: qui se ne mette uno finto per provare anche quel ramo.
+    const lunghezze = [];
+    crypto.subtle.timingSafeEqual = (a, b) => {
+      lunghezze.push(a.byteLength, b.byteLength);
+      return Buffer.from(a).equals(Buffer.from(b));
+    };
+    try {
+      const giusto = await worker.fetch(req("GET", "/export", { headers: ADMIN }), makeEnv());
+      const corto = await worker.fetch(req("GET", "/export", { headers: { "X-Admin-Token": "x" } }), makeEnv());
+      check("confronto nativo: token giusto → 200, token corto → 401", giusto.status === 200 && corto.status === 401);
+      check("confronto sempre su 32 byte, qualunque sia il token",
+        lunghezze.length === 4 && lunghezze.every((n) => n === 32), JSON.stringify(lunghezze));
+    } finally {
+      delete crypto.subtle.timingSafeEqual;
+    }
   }
 
   // ── 5. Import ──
@@ -504,6 +521,49 @@ async function main() {
     r = await worker.fetch(req("DELETE", "/purge?confirm=CONFIRM", { headers: ADMIN }), env);
     b = await r.json();
     check("purge di 250 record", b.deleted === 250 && env.USERS.store.size === 0, JSON.stringify(b));
+    check("purge completa → senza truncated", !("truncated" in b), JSON.stringify(b));
+  }
+
+  // KV concede 1000 operazioni per richiesta, contate in totale.
+  console.log("\n10b. Purge oltre il limite di operazioni KV");
+  {
+    class KVContato extends MockKV {
+      constructor() { super(); this.ops = 0; this.inCorso = 0; this.picco = 0; }
+      async list(options) { this.ops++; return super.list(options); }
+      async delete(key) {
+        this.ops++;
+        this.picco = Math.max(this.picco, ++this.inCorso);
+        await new Promise((resolve) => setImmediate(resolve));
+        this.inCorso--;
+        return super.delete(key);
+      }
+    }
+    const env = { ...makeEnv(), USERS: new KVContato() };
+    for (let i = 0; i < 1200; i++) await env.USERS.put(`user:utente_${i}#alpha`, "{}");
+
+    let r = await worker.fetch(req("DELETE", "/purge?confirm=CONFIRM", { headers: ADMIN }), env);
+    let b = await r.json();
+    check("purge di 1200 record → parziale e dichiarata",
+      r.status === 200 && b.truncated === true && b.deleted > 0 && b.deleted + env.USERS.store.size === 1200, JSON.stringify(b));
+    check("purge entro 1000 operazioni KV", env.USERS.ops <= 1000, String(env.USERS.ops));
+    check("purge con al massimo 50 cancellazioni insieme", env.USERS.picco === 50, String(env.USERS.picco));
+
+    r = await worker.fetch(req("DELETE", "/purge?confirm=CONFIRM", { headers: ADMIN }), env);
+    b = await r.json();
+    check("seconda purge → finisce", !("truncated" in b) && env.USERS.store.size === 0, JSON.stringify(b));
+
+    // Dopo molte cancellazioni KV può dare una pagina vuota che non è l'ultima.
+    class KVPaginaVuota extends MockKV {
+      async list(options) {
+        if (!options.cursor) return { keys: [], list_complete: false, cursor: "0" };
+        return super.list(options);
+      }
+    }
+    const envVuota = { ...makeEnv(), USERS: new KVPaginaVuota() };
+    await envVuota.USERS.put("user:mario_rossi#alpha", "{}");
+    r = await worker.fetch(req("DELETE", "/purge?confirm=CONFIRM", { headers: ADMIN }), envVuota);
+    b = await r.json();
+    check("purge: una pagina vuota non è la fine", b.deleted === 1 && envVuota.USERS.store.size === 0, JSON.stringify(b));
   }
 
   // ── 11. Validazione team e username (contratto 3a) ──
@@ -664,6 +724,32 @@ async function main() {
       r.status === 200 && b.updated === 2 && b.results[1].ok === false && b.results[1].error === "scrittura nel KV fallita"
         && JSON.parse(envRotto.USERS.store.get("user:ultimo#alpha").value).status === "created",
       JSON.stringify(b));
+  }
+
+  // ── 16. Log ed intestazioni ──
+  console.log("\n16. Niente dati nei log, nosniff nelle risposte");
+  {
+    // Un errore del KV può portare nel messaggio la chiave, cioè lo username.
+    class KVGuasto extends MockKV {
+      async get(key) { throw new TypeError(`KV GET failed: ${key}`); }
+    }
+    const log = console.log;
+    const righe = [];
+    let r;
+    console.log = (...args) => righe.push(args.join(" "));
+    try {
+      r = await worker.fetch(req("POST", "/", { body: { users: [user()] } }), { ...makeEnv(), USERS: new KVGuasto() });
+    } finally {
+      console.log = log;
+    }
+    check("errore interno → 500", r.status === 500);
+    check("il log dice il tipo dell'errore e non lo username",
+      righe.length === 1 && righe[0].includes("TypeError") && !righe[0].includes("mario_rossi"), JSON.stringify(righe));
+
+    const nosniff = (res) => res.headers.get("X-Content-Type-Options") === "nosniff";
+    check("nosniff sulle risposte JSON", nosniff(r) && nosniff(await worker.fetch(req("GET", "/"), makeEnv())));
+    check("nosniff sull'export CSV",
+      nosniff(await worker.fetch(req("GET", "/export?format=csv", { headers: ADMIN }), makeEnv())));
   }
 
   console.log(`\n${"=".repeat(52)}`);
