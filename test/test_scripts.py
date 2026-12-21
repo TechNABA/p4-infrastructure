@@ -610,6 +610,14 @@ class TestPurgeConfirm(unittest.TestCase):
                 naba_store.purge("token", "")
         req.assert_not_called()
 
+    def test_purge_parziale_non_passa_per_completa(self):
+        # Il Worker si ferma prima del limite di operazioni del KV e lo dice.
+        import naba_store
+        risposta = {"success": True, "deleted": 900, "truncated": True}
+        with mock.patch.object(naba_store, "_request", return_value=risposta):
+            with self.assertRaisesRegex(naba_store.StoreError, "900"):
+                naba_store.purge("token", "CONFIRM")
+
 
 # ── main() non cancella l'account dopo un errore precedente (2b/2c) ──
 class TestCleanupNonCancellaUtenteSeUnErroreCePrecedente(unittest.TestCase):
