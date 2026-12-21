@@ -240,6 +240,7 @@
   .status-message.success { display: flex; background: var(--success-bg); color: var(--success); border: 1px solid rgba(48,209,88,0.2); }
   .status-message.error { display: flex; background: var(--error-bg); color: var(--error); border: 1px solid rgba(255,69,58,0.15); }
   .status-icon { width: 20px; height: 20px; flex-shrink: 0; }
+  .status-message.success .error-icon, .status-message.error .success-icon { display: none; }
 
   @media (max-width: 600px) {
     .hero { padding: 72px 20px 32px; }
