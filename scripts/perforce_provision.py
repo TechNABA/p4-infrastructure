@@ -30,6 +30,7 @@ processo e nella cronologia della shell.
 
 import argparse
 import getpass
+import secrets
 import shutil
 import sys
 import tempfile
@@ -316,7 +317,8 @@ def add_p4ignore(depot_name: str) -> bool:
     Un errore non ferma il provisioning: il depot funziona anche senza, e il
     file si aggiunge a mano.
     """
-    ws = f"{P4.user}_provision_p4ignore"
+    # Nome diverso ogni volta: due provisioning insieme non si toccano il workspace.
+    ws = f"{P4.user}_provision_p4ignore_{secrets.token_hex(4)}"
     root = Path(tempfile.mkdtemp(prefix="p4ignore_"))
     spec = (
         f"Client:\t{ws}\n"
@@ -328,7 +330,7 @@ def add_p4ignore(depot_name: str) -> bool:
         f"\t//{depot_name}/.p4ignore //{ws}/.p4ignore\n"
     )
     try:
-        (root / ".p4ignore").write_text(P4IGNORE, encoding="ascii")
+        (root / ".p4ignore").write_text(P4IGNORE, encoding="utf-8")
         steps = [
             (("client", "-i"), spec),
             (("-c", ws, "add", "-t", "text", str(root / ".p4ignore")), None),

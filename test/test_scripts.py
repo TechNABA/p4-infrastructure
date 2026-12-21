@@ -1198,8 +1198,8 @@ class TestSetupTeam(unittest.TestCase):
         ok, out = self.setup(server, "Alfa")
         self.assertTrue(ok)
         calls = [c[0] for c in server.calls]
-        ws = "admin_provision_p4ignore"
         client_spec = next(s for a, s in server.calls if a == ("client", "-i"))
+        ws = client_spec.split("\n")[0].removeprefix("Client:\t")
         self.assertIn(f"\t//Alfa/.p4ignore //{ws}/.p4ignore\n", client_spec)
         self.assertTrue(any(a[:3] == ("-c", ws, "add") and a[-1].endswith(".p4ignore")
                             for a in calls))
@@ -1215,9 +1215,35 @@ class TestSetupTeam(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIn("[ATTENZIONE] .p4ignore non aggiunto", out)
         calls = [c[0] for c in server.calls]
-        self.assertIn(("-c", "admin_provision_p4ignore", "revert", "//admin_provision_p4ignore/..."),
-                      calls)
-        self.assertEqual(calls[-1], ("client", "-d", "admin_provision_p4ignore"))
+        ws = calls[-1][-1]
+        self.assertEqual(calls[-1], ("client", "-d", ws))
+        self.assertIn(("-c", ws, "revert", f"//{ws}/..."), calls)
+
+    def test_due_provisioning_insieme_non_condividono_il_workspace(self):
+        nomi = set()
+        for team in ("Alfa", "Beta"):
+            server = FakeServer()
+            self.setup(server, team)
+            nomi.add(server.calls[-1][0][-1])
+        self.assertEqual(len(nomi), 2, nomi)
+        for ws in nomi:
+            self.assertTrue(ws.startswith("admin_provision_p4ignore_") and p4c.valid_p4_name(ws), ws)
+
+    def test_p4ignore_accetta_gli_accenti(self):
+        server = FakeServer()
+        letti = []
+        run = server.run
+
+        def leggi(*args, **kwargs):
+            if "add" in args:
+                letti.append(Path(args[-1]).read_text(encoding="utf-8"))
+            return run(*args, **kwargs)
+
+        server.run = leggi
+        with mock.patch.object(perforce_provision, "P4IGNORE", "# un livello più in basso\n"):
+            ok, _ = self.setup(server, "Alfa")
+        self.assertTrue(ok)
+        self.assertEqual(letti, ["# un livello più in basso\n"])
 
     def test_depot_esistente_non_riceve_il_p4ignore(self):
         server = FakeServer(depots=["Alfa"], protections=PROTECT_SPEC + team_line("Alfa"))
