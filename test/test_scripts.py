@@ -1316,6 +1316,14 @@ class TestCreateUser(unittest.TestCase):
         self.assertEqual(name, ("mario_rossi", True))
         self.assertIn(("user", "-f", "-i"), [c[0] for c in perforce_provision.P4.calls])
 
+    def test_la_password_la_imposta_il_super_user_sull_account_nuovo(self):
+        # Con "-u mario_rossi passwd" p4 si collegherebbe come lo studente, ma con la password dell'admin.
+        perforce_provision.P4 = FakeP4([completed(stderr="mario_rossi - no such user(s).\n")])
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            perforce_provision.create_user("mario_rossi", "Mario Rossi", "m@x.it", "segreta")
+        self.assertEqual(perforce_provision.P4.calls[-1], (("passwd", "mario_rossi"), "segreta\nsegreta\n"))
+        self.assertNotIn("segreta", out.getvalue())
+
     def test_p4_users_fallito_non_crea_niente(self):
         perforce_provision.P4 = FakeP4([completed(returncode=1, stderr="timeout")])
         with mock.patch("sys.stdout", new_callable=io.StringIO):

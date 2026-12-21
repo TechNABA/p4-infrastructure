@@ -218,7 +218,7 @@ def create_user(username: str, full_name: str, email: str, password: str = None,
     print(f"    [creato] Utente '{username}'")
 
     if password:
-        result = P4.run("-u", username, "passwd", stdin_text=f"{password}\n{password}\n")
+        result = P4.run("passwd", username, stdin_text=f"{password}\n{password}\n")
         if result.returncode == 0:
             print(f"    [password] Impostata per '{username}'")
         else:
